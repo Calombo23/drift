@@ -2,7 +2,11 @@
 
 [![Tests](https://github.com/Calombo23/drift/actions/workflows/test.yml/badge.svg)](https://github.com/Calombo23/drift/actions/workflows/test.yml)
 
-**New here?** Open the playground page (`web/playground.html`) and follow its eight-step lesson. It runs in any modern browser, phones included, and ends with an engine you can play against.
+## [Try Drift in your browser](https://claude.ai/artifact/YZrTKb3kFpu9jtHQCMvVh6)
+
+Nothing to install, and it works on a phone. The lesson has eight short steps, and in step 7 you play chess against the engine you just wrote. (The same page is in this project as `web/playground.html`.)
+
+Got stuck or found a bug? [Tell us here](https://github.com/Calombo23/drift/issues/new). The **Copy report** button in the playground copies everything we need.
 
 Drift 2 turns `.drift` files into native programs. It keeps the left-to-right arrows of the first Drift, but it is a new, compiled language: old Drift programs won't run in it.
 
