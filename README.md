@@ -42,7 +42,8 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 | Linux, ARM | Tested fully, on a real machine |
 | Web browsers | Runs as WebAssembly, one thread; same moves as the normal build in a short check |
 | Windows | Tested fully, on a real machine, with MinGW gcc |
-| Mac, Intel or Apple | Compiles. Not yet run: the first tries found no free test machine |
+| Mac, Intel | Tested fully, on a real machine, with Apple's clang |
+| Mac, Apple Silicon | Compiles. Not yet run: no free test machine so far |
 
 For colours in VS Code, copy `editor/drift-vscode` into your `.vscode/extensions` folder and restart it.
 
@@ -332,7 +333,7 @@ It is clearly stronger than before and still has almost no chance against Stockf
 - `perft.drift`, `nnue.drift`, `bench/` rules check and speed tests
 - `web/index.html` play the engine; `web/playground.html` write Drift in a browser; `web/build.sh` rebuilds both
 - `web/wasm.js` turns programs into WebAssembly without any other compiler; `web/lesson.js` the lesson
-- `.github/workflows/test.yml` tests everything on Linux, Windows and Mac, once the project is on GitHub
+- `.github/workflows/` tests everything on Linux, Windows and Mac each time the project changes
 - `tests/` the test suite; `editor/` colours for VS Code
 
 ## Licence
