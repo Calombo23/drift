@@ -889,6 +889,7 @@ function compile(decls, opt = {}) {
     last: [1, ([a], l) => ({ t: 'i32', c: `(63 ^ __builtin_clzll(${asBits(a, l)}))` })],
     flip: [1, ([a], l) => ({ t: 'bits', c: `__builtin_bswap64(${asBits(a, l)})` })],
     pext: [2, ([a, b], l) => ({ t: 'u64', c: `dr_pext(${asBits(a, l)}, ${asBits(b, l)})` })],
+    fast_pext: [0, () => ({ t: 'bool', c: 'DR_FAST_PEXT' })], // the C compiler knows the answer, so only one way is kept
     pdep: [2, ([a, b], l) => ({ t: 'bits', c: `dr_pdep(${scalar(a, l).c}, ${asBits(b, l)})` })],
     mulhi: [2, ([a, b], l) => ({ t: 'u64', c: opt.web ? `dr_mulhi(${scalar(a, l).c}, ${scalar(b, l).c})` : `((uint64_t)(((unsigned __int128)${scalar(a, l).c} * ${scalar(b, l).c}) >> 64))` })],
     prefetch: [1, ([a], l) => a.lv ? { t: 'void', c: `__builtin_prefetch(&${a.c})` } : fail('prefetch needs a stored value', l)],
@@ -1260,14 +1261,24 @@ function compile(decls, opt = {}) {
   if (main.ps.length || main.ret !== 'void') fail('main takes no inputs and returns nothing', main.d.line);
   // Check every function, even ones nobody calls (those with [ ] inputs need a caller)
   for (const d of fns.values()) if (!d.cps.length) try { instance(d, [], d.line); } catch (e) { note(e); }
-  while (queue.length) {
-    const i = queue.shift(), env = { v: new Map(), up: i.env };
-    i.ps.forEach(p => env.v.set(p.n, { t: p.t, c: p.ref ? `(*${p.n}_)` : `${p.n}_`, lv: true, mut: p.mut || !p.ref }));
-    fn = i;
-    const code = body(i.d.body, env);
-    if (i.ret !== 'void' && !returns(i.d.body)) try { fail(`${i.d.id.split('__').pop()} can reach its end without returning a value`, i.d.line); } catch (e) { note(e); }
-    bodies.push(`${i.sig} {\n${code}\n}`);
-  }
+  const empty = () => {
+    while (queue.length) {
+      const i = queue.shift(), env = { v: new Map(), up: i.env };
+      i.ps.forEach(p => env.v.set(p.n, { t: p.t, c: p.ref ? `(*${p.n}_)` : `${p.n}_`, lv: true, mut: p.mut || !p.ref }));
+      fn = i;
+      const code = body(i.d.body, env);
+      if (i.ret !== 'void' && !returns(i.d.body)) try { fail(`${i.d.id.split('__').pop()} can reach its end without returning a value`, i.d.line); } catch (e) { note(e); }
+      bodies.push(`${i.sig} {\n${code}\n}`);
+    }
+  };
+  empty();
+  // Functions with [ ] inputs that nobody used yet: check one copy, so mistakes don't stay hidden
+  const used = new Set([...done.values()].map(x => x.d));
+  for (const d of fns.values()) if (d.cps.length && !used.has(d) && !d.id.includes('__')) try {
+    const c = d.cps.map(x => choices(x, d.line));
+    if (c.every(Boolean)) instance(d, c.map(x => BigInt(x.lo)), d.line);
+  } catch (e) { note(e); }
+  empty();
   stopIfWrong();
   if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${main.c}();\n}`].join('\n');
   return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ...protos, ...bodies,
@@ -1309,6 +1320,12 @@ const RUNTIME = `#define _GNU_SOURCE
 #define UNROLL
 #else
 #define UNROLL _Pragma("GCC unroll 4")
+#endif
+/* The first AMD Zen processors have PEXT, but a very slow one */
+#if defined(__BMI2__) && !defined(__znver1__) && !defined(__znver2__)
+#define DR_FAST_PEXT true
+#else
+#define DR_FAST_PEXT false
 #endif
 #ifdef __BMI2__
 #include <immintrin.h>

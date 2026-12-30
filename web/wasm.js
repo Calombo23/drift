@@ -93,6 +93,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
     }
     const LV = [['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '>', '<=', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
     const logic = e => ({ op: 'test', e, t: I32 });
+    const sure = c => { while (c.op === 'test' || c.op === 'cast') c = c.e; return c.op === 'num' ? c.v !== 0n : null; }; // is a condition already known?
     function level(l) {
       if (l === LV.length) return unary();
       let a = level(l + 1);
@@ -105,6 +106,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
     function ternary() {
       const c = level(0); if (!take('?')) return c;
       const a = assign(); need(':'); const b = ternary(), t = same(a.t, b.t) ? a.t : usual(a.t, b.t);
+      if (sure(c) !== null) return cast(sure(c) ? a : b, t);
       return { op: 'pick', c: logic(c), a: cast(a, t), b: cast(b, t), t };
     }
     function assign() {
@@ -133,7 +135,42 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
         else return e;
       }
     }
-    const callF = (n, args) => { const f = funcs.get(n) ?? bad(`unknown function ${n}`); return { op: 'call', f, args: args.map((a, i) => f.ps[i].t.k === 'i' ? cast(a, f.ps[i].t) : a), t: f.ret }; };
+    // A small function whose only "return" is its last line is copied to where it is used, so there is no call to pay for
+    const MANY = 260, DEEP = 6;
+    let nested = 0;
+    function simple(w) {
+      if (w.simple !== undefined) return w.simple;
+      let d = 0, i = w.p, returns = 0, last = false, loops = false; const { T } = w, plain = new Set(w.names.filter((_, k) => w.f.ps[k].t.k === 'i'));
+      w.simple = false;
+      if (w.f.ret.k === 's') return false;
+      for (; ; i++) {
+        const t = T[i];
+        if (t.t === 'o' && t.v === '{') d++;
+        if (t.t === 'o' && t.v === '}' && !--d) break;
+        if (i - w.p > MANY) return false;
+        if (t.t === 'w' && t.v === 'return') { returns++; last = d === 1; }
+        if (t.t === 'w' && t.v === w.f.name) return false;
+        if (t.t === 'w' && (t.v === 'for' || t.v === 'while')) loops = true;
+        if (t.t === 'o' && t.v === '&' && t.tight && plain.has(T[i + 1].v)) return false; // needs an address
+      }
+      // Browsers only speed up a function after several calls, so long loops stay in functions of their own
+      if (loops && i - w.p > 90) return false;
+      return w.simple = w.f.ret.k === 'v' ? returns === 0 : returns === 1 && last;
+    }
+    function inline(w, args) {
+      const saved = [T, p, scope, F.f, F.taken], ps = w.f.ps, l = [], v = new Map(); nested++;
+      T = w.T; p = w.p + 1; F.f = w.f; F.taken = addressed(w);
+      args.forEach((a, i) => { const x = { t: ps[i].t, name: w.names[i], loc: F.local(ps[i].t) }; v.set(w.names[i], x); l.push({ s: 'expr', e: { op: 'set', a: { op: 'var', v: x, t: x.t }, b: a, t: VOID } }); });
+      scope = { v, up: null };
+      let val = null;
+      while (!is('}')) { if (take('return')) { val = cast(comma(), w.f.ret); need(';'); } else l.push(stmt()); }
+      [T, p, scope, F.f, F.taken] = saved; nested--;
+      return { op: 'block', l, val, t: w.f.ret };
+    }
+    const callF = (n, args) => { const f = funcs.get(n) ?? bad(`unknown function ${n}`), w = bodyOf.get(n);
+      args = args.map((a, i) => f.ps[i].t.k === 'i' ? cast(a, f.ps[i].t) : a);
+      if (w && F && F.f.name !== 'f_main' && F.f.name !== 'dr_main' && nested < DEEP && simple(w)) return inline(w, args);
+      return { op: 'call', f, args, t: f.ret }; };
     const SEQ = l => ({ op: 'seq', l, t: VOID });
     function primary() {
       const o = T[p++];
@@ -149,7 +186,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
       }
       if (o.t !== 'w') bad(`didn't expect ${o.v} near ${T.slice(Math.max(0, p - 6), p + 6).map(t => t.v).join(' ')}`);
       if (o.v === 'sizeof') { need('('); const t = isType() ? base() : comma().t; need(')'); return num(BigInt(t.size), I32); }
-      if (!is('(')) { if (o.v === 'dr_eof') return callF('is_eof', []); if (o.v === 'DR_FLUSH') return SEQ([]); const v = find(o.v); if (v) return { op: 'var', v, t: v.t }; if (funcs.has(o.v)) return { op: 'fn', f: funcs.get(o.v), t: VOID }; return bad(`unknown name ${o.v}`); }
+      if (!is('(')) { if (o.v === 'dr_eof') return callF('is_eof', []); if (o.v === 'DR_FLUSH') return SEQ([]); if (o.v === 'DR_FAST_PEXT') return num(0n, I32); const v = find(o.v); if (v) return { op: 'var', v, t: v.t }; if (funcs.has(o.v)) return { op: 'fn', f: funcs.get(o.v), t: VOID }; return bad(`unknown name ${o.v}`); }
       need('('); const n = o.v;
       if (n === 'printf') {
         const parts = T[p++].v, args = []; while (take(',')) args.push(assign()); need(')');
@@ -194,7 +231,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
     function stmt() {
       if (take(';') || take('UNROLL')) return { s: 'list', l: [] };
       if (take('{')) { scope = { v: new Map(), up: scope }; const l = []; while (!take('}')) l.push(stmt()); scope = scope.up; return { s: 'list', l }; }
-      if (take('if')) { need('('); const c = logic(comma()); need(')'); const a = stmt(), b = take('else') ? stmt() : null; return { s: 'if', c, a, b }; }
+      if (take('if')) { need('('); const c = logic(comma()); need(')'); const a = stmt(), b = take('else') ? stmt() : null; if (sure(c) !== null) return sure(c) ? a : b ?? { s: 'list', l: [] }; return { s: 'if', c, a, b }; }
       if (take('while')) { need('('); const c = logic(comma()); need(')'); return { s: 'loop', c, step: null, body: stmt() }; }
       if (take('for')) {
         need('('); scope = { v: new Map(), up: scope };
@@ -324,12 +361,15 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
     const uses = (e, v) => { let r = false; const go = x => { if (!x || typeof x !== 'object' || r) return; if (x.op === 'var') { if (x.v === v) r = true; return; } if (x.op === 'call' || x.op === 'set' || x.op === 'block') { r = true; return; } for (const k of ['a', 'b', 'c', 'e', 'i']) go(x[k]); }; go(e); return r; };
     const i16 = t => t.k === 'i' && t.bits === 16 && t.signed;
     const peel = e => e.op === 'cast' && e.t.k === 'i' && e.t.bits >= 16 && e.e.t.k === 'i' && e.e.t.bits >= 16 ? peel(e.e) : e;
+    let before = [], lane = 0; // work done once ahead of the loop, and the byte offset of an unrolled step
+    const fromBase = e => { const b = F.local(I32); before.push(() => { flat(e.e); LL.set(b); }); return b; }; // where an array starts
+    const atStep = (b, i) => { LL.get(b); LL.get(i.loc); k32(1); op(0x74, 0x6a); };
     function v16(e, i) { // a function that leaves 8 lanes, right in their low 16 bits, or null
       e = peel(e);
-      if (e.op === 'index' && i16(e.t) && e.i.op === 'var' && e.i.v === i && !uses(e.e, i)) return () => { const o = addr(e); simd(0, 1, ...uleb(o)); };
+      if (e.op === 'index' && i16(e.t) && e.i.op === 'var' && e.i.v === i && !uses(e.e, i)) { const b = fromBase(e); return () => { atStep(b, i); simd(0, 1, ...uleb(lane)); }; }
       if (e.op === 'bin' && '+-*&|^'.includes(e.c)) { const a = v16(e.a, i), b = v16(e.b, i); return a && b && (() => { a(); b(); simd(...{ '+': [0x8e, 1], '-': [0x91, 1], '*': [0x95, 1], '&': [0x4e], '|': [0x50], '^': [0x51] }[e.c]); }); }
       if (e.op === 'minmax' && i16(e.t)) { const a = v16(e.a, i), b = v16(e.b, i); return a && b && (() => { a(); b(); simd(e.min ? 0x96 : 0x98, 1); }); }
-      if (!uses(e, i) && e.t.k === 'i') return () => { gen(e); if (wide(e.t)) op(0xa7); simd(16); };
+      if (!uses(e, i) && e.t.k === 'i') { const x = F.local('v'); before.push(() => { gen(e); if (wide(e.t)) op(0xa7); simd(16); LL.set(x); }); return () => LL.get(x); }
       return null;
     }
     const exact = e => { while (e.op === 'cast' && !i16(e.t)) e = e.e; return i16(e.t) ? e : null; }; // truly fits in 16 bits
@@ -338,8 +378,9 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
       if (s.init.e.b.op !== 'num' || s.init.e.b.v !== 0n || s.step?.op !== 'set' || s.step.a.v !== v) return false;
       let b = s.body; while (b.s === 'list' && b.l.length === 1) b = b.l[0];
       const N = Number(c.b.v), n = N & ~7, e = b.e; if (b.s !== 'expr' || e.op !== 'set' || n < 8) return false;
+      before = [];
       let body, total = null;
-      if (e.a.op === 'index' && i16(e.a.t) && e.a.i.op === 'var' && e.a.i.v === v && !uses(e.a.e, v)) { const r = v16(e.b, v); if (!r) return false; body = () => { const o = addr(e.a); r(); simd(11, 1, ...uleb(o)); }; }
+      if (e.a.op === 'index' && i16(e.a.t) && e.a.i.op === 'var' && e.a.i.v === v && !uses(e.a.e, v)) { const r = v16(e.b, v); if (!r) return false; const b = fromBase(e.a); body = () => { atStep(b, v); r(); simd(11, 1, ...uleb(lane)); }; }
       else if (e.a.op === 'var' && e.a.v.loc !== undefined && e.a.t.bits === 32 && e.b.op === 'bin' && e.b.c === '+' && e.b.a.op === 'var' && e.b.a.v === e.a.v) {
         let x = e.b.b; while (x.op === 'cast' && x.t.bits === 32 && x.e.t.bits === 32) x = x.e;
         total = F.local('v');
@@ -348,7 +389,9 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
         else return false;
       } else return false;
       k32(0); LL.set(v.loc); if (total !== null) { simd(12, ...Array(16).fill(0)); LL.set(total); }
-      op(0x03, 0x40); body(); LL.get(v.loc); k32(8); op(0x6a, 0x22, ...uleb(v.loc)); k32(n); op(0x48, 0x0d, 0, 0x0b);
+      for (const x of before) x();
+      const step = n % 32 === 0 ? 32 : 8;
+      op(0x03, 0x40); for (lane = 0; lane < step * 2; lane += 16) body(); lane = 0; LL.get(v.loc); k32(step); op(0x6a, 0x22, ...uleb(v.loc)); k32(n); op(0x48, 0x0d, 0, 0x0b);
       if (total !== null) { LL.get(e.a.v.loc); for (let k = 0; k < 4; k++) { LL.get(total); simd(27, k); op(0x6a); } LL.set(e.a.v.loc); }
       if (n < N) loop({ ...s, init: null });
       return true;
@@ -361,7 +404,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
       if (s.step) drop(s.step);
       op(0x0c, ...uleb(depth - again), 0x0b); depth--; op(0x0b); depth--;
     }
-    const leave = () => { LL.get(F.fp); op(0x41, ...FRAME, 0x6a, 0x24, 0); };
+    const leave = () => { if (F.light) return; LL.get(F.fp); op(0x41, ...FRAME, 0x6a, 0x24, 0); };
     const FRAME = [0xAA, 0xAA, 0xAA, 0xAA]; // filled in once the size is known
     function code(s) {
       switch (s.s) {
@@ -382,21 +425,32 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
       }
     }
 
-    function func(f, names) { // at the opening bracket
-      const from = p; let d = 0; const taken = new Set();
-      for (let i = p; ; i++) { const t = T[i]; if (t.t === 'o') { if (t.v === '{') d++; if (t.v === '}' && !--d) break; if (t.v === '&' && t.tight && T[i + 1].t === 'w' && !['.', '['].includes(T[i + 2].v)) taken.add(T[i + 1].v); } }
+    function addressed(w) {
+      if (w.taken) return w.taken;
+      let d = 0; const { T } = w, taken = w.taken = new Set();
+      for (let i = w.p; ; i++) { const t = T[i]; if (t.t === 'o') { if (t.v === '{') d++; if (t.v === '}' && !--d) break; if (t.v === '&' && t.tight && T[i + 1].t === 'w' && !['.', '['].includes(T[i + 2].v)) taken.add(T[i + 1].v); } }
+      return taken;
+    }
+    function func(w) {
+      const { f, names } = w, taken = addressed(w);
       const locals = [], np = f.ps.length + (f.ret.k === 's' ? 1 : 0);
       F = { f, taken, frame: 0, calls: [], local: t => { locals.push(t === 'v' ? 0x7b : VT(t)); return np + locals.length - 1; } };
       F.fp = F.local(I32); scope = { v: new Map(), up: null };
       const spill = [];
       f.ps.forEach((x, i) => { const loc = i + np - f.ps.length; if (taken.has(names[i])) { const v = local(names[i], x.t); spill.push([v, loc]); } else scope.v.set(names[i], { t: x.t, loc, name: names[i] }); });
-      const tree = stmt(); void from;
-      out = []; depth = 0; breaks = [];
-      op(0x23, 0, 0x41, ...FRAME, 0x6b, 0x22, ...uleb(F.fp), 0x24, 0);
-      LL.get(F.fp); k32(STACK_LOW()); op(0x48, 0x04, 0x40, 0x00, 0x0b); // out of stack
-      for (const [v, loc] of spill) { LL.get(F.fp); LL.get(loc); mem(v.t.k === 'p' ? 0x36 : storeOp(v.t), v.at, AL[v.t.size]); }
-      code(tree); leave(); if (f.ret.k !== 'v' && f.ret.k !== 's') op(0x00);
-      op(0x0b);
+      const tree = stmt();
+      const write = () => {
+        out = []; depth = 0; breaks = [];
+        if (!F.light) {
+          op(0x23, 0, 0x41, ...FRAME, 0x6b, 0x22, ...uleb(F.fp), 0x24, 0);
+          LL.get(F.fp); k32(STACK_LOW()); op(0x48, 0x04, 0x40, 0x00, 0x0b); // out of stack
+        }
+        for (const [v, loc] of spill) { LL.get(F.fp); LL.get(loc); mem(v.t.k === 'p' ? 0x36 : storeOp(v.t), v.at, AL[v.t.size]); }
+        code(tree); leave(); if (f.ret.k !== 'v' && f.ret.k !== 's') op(0x00);
+        op(0x0b);
+      };
+      write();
+      if (F.frame === 0) { F.light = true; write(); }
       const size = Math.ceil(F.frame / 16) * 16, enc = [size & 127 | 128, size >> 7 & 127 | 128, size >> 14 & 127 | 128, size >> 21 & 63];
       for (let i = 0; i + 3 < out.length; i++) if (out[i] === 0xAA && out[i + 1] === 0xAA && out[i + 2] === 0xAA && out[i + 3] === 0xAA && out[i - 1] === 0x41) { for (let j = 0; j < 4; j++) out[i + j] = enc[j]; i += 3; }
       const body = [...uleb(locals.length), ...locals.flatMap(t => [1, t])];
@@ -406,7 +460,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
     let stackLow = 0;
 
     // ---- the whole file. Globals are placed first, so the first pass skips function bodies.
-    const work = [];
+    const work = [], bodyOf = new Map();
     function file(src) {
       T = lex(src); p = 0;
       while (T[p].t !== 'e') {
@@ -424,7 +478,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
           while (!take(')')) { const [pn, pt] = declarator(base()); names.push(pn); ps.push({ t: pt }); take(','); }
           if (!funcs.has(n)) funcs.set(n, { name: n, id: funcs.size, ps, ret: t });
           if (take(';')) continue;
-          work.push({ f: funcs.get(n), names, T, p }); let d = 0; do { if (is('{')) d++; if (is('}')) d--; p++; } while (d);
+          work.push({ f: funcs.get(n), names, T, p }); bodyOf.set(n, work.at(-1)); let d = 0; do { if (is('{')) d++; if (is('}')) d--; p++; } while (d);
           continue;
         }
         let ty = full;
@@ -447,7 +501,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
     for (const v of globals.values()) if (v.g === null) v.g = place(v.t.size, 64);
     // Strings met inside functions go after the globals, so the stack is placed at the very end of memory
     stackLow = Math.ceil(top / 65536) * 65536 + (1 << 20);
-    for (const w of work) { T = w.T; p = w.p; func(w.f, w.names); }
+    for (const w of work) { T = w.T; p = w.p; func(w); }
     if (top > stackLow - 4096) bad('too much text in this program');
     const high = stackLow + STACK, pages = Math.ceil(high / 65536);
 

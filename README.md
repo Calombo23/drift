@@ -109,7 +109,7 @@ end
 - **Everything starts at 0.** In the hottest code, `raw var l: Moves` skips the zeroing and starts with junk, so fill it before you read it.
 - **Small types wrap:** storing 300 in a `u8` keeps 44.
 - **Data files:** `var net: Net = file "net.bin"` puts a file's bytes in the program. Sizes must match.
-- **Other built-ins:** `flip` `mulhi` `clock_ms` `read_line` `input_ready` `input_open` `arg` `word` `char` `number` `write` `write_char` `crash`. Convert with a type name: `int(x)`.
+- **Other built-ins:** `flip` `mulhi` `fast_pext` `clock_ms` `read_line` `input_ready` `input_open` `arg` `word` `char` `number` `write` `write_char` `crash`. Convert with a type name: `int(x)`.
 
 ### Names and files
 
@@ -149,7 +149,7 @@ play[WHITE](b, m)      # known now: a direct call
 play[b.turn](b, m)     # known only while running: Drift jumps to the right copy
 ```
 
-Inputs in `[ ]` can be an enum, `bool`, or a range such as `depth: 1 to 4`. With plain `int` the value must be known when compiling.
+Inputs in `[ ]` can be an enum, `bool`, or a range such as `depth: 1 to 4`. With plain `int` the value must be known when compiling. Drift checks one copy even if nothing uses the function yet, except when an input is a plain `int`.
 
 ### Text with values
 
@@ -313,6 +313,15 @@ Same algorithms in Drift and in hand-written C++ (`bench/`), on a 2-core Intel X
 | Neural-net update + evaluate, thousand/s | 7029 | 6550 | 5961 | 6954 |
 
 Run `sh bench/run.sh` to repeat it. The C++ neural-net test needs AVX-512.
+
+**In a browser**, where Drift makes WebAssembly by itself (`web/wasm.js`), Chromium on the same computer, median of 5 runs:
+
+| Test | First version | Now |
+|---|---|---|
+| Legal moves, million positions/s | 144 | 648 |
+| The full engine, thousand positions/s | 973 | 1857 |
+
+**Without a fast PEXT instruction** (phones, ARM, older Intel and the first AMD Zen processors), sliding moves are found by multiplying with "magic" numbers instead. `fast_pext()` says which way the program was built, and the compiler keeps only that one. Turning PEXT off on the computer above, legal moves went from 362 to 905 million positions/s, and the engine ran 28% faster than before.
 
 Drift goes through the same compilers as C and C++, so it can match them but has no way to be reliably faster. Telling the C compiler which inputs never overlap, as Rust does, was tried and made no measurable difference, so it was left out.
 

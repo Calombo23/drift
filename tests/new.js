@@ -26,4 +26,7 @@ module.exports = ({ runs, wrong, main }) => {
   wrong('copy outside its range', 'fn f[k: 0 to 3](): int = k\n' + main('  say(f[9]())'), /from 0 to 3, got 9/);
   // A name in your file must not change what a library means by the same word
   runs('libraries keep their own names', 'use "ROOT/chess.drift"\nvar after: int\nvar key: u8\nvar pinned: bool\nvar occ: int\n'.replace('ROOT', require('path').join(__dirname, '..')) + main('  var b: Board\n  set_fen(b, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 0)\n  play[WHITE](b, 12 | 28 << 6 | 1 << 12)\n  var l: Moves\n  legal_moves(b, l)\n  say(l.n, " ", after)'), '16 0');
+  wrong('mistakes in an unused copy are found', E + 'fn f[us: Side](x: int): int = x + zz\n' + main('  say(1)'), /Unknown name "zz"/);
+  runs('unused copies are fine', E + 'fn f[us: Side, deep: bool](x: int): int = if deep then x + us else x\nfn g[n: int](): int = n\n' + main('  say(1)'), '1');
+  runs('both ways of finding sliding moves', 'use "ROOT/chess.drift"\n'.replace('ROOT', require('path').join(__dirname, '..')) + main('  0 -> wrong\n  0x9E3779B97F4A7C15 -> r: u64\n  each i in 0 upto 20000\n    r ^ r << 13 -> r\n    r ^ r >> 7 -> r\n    r ^ r << 17 -> r\n    bits(r) & bits(r >> 9 ^ r << 5) -> occ\n    i & 63 -> s\n    if rook(s, occ) != rook_slow(s, occ) or bishop(s, occ) != bishop_slow(s, occ) then 1 ->+ wrong\n  end\n  say(wrong)'), '0');
 };
