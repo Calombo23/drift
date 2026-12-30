@@ -1,5 +1,7 @@
 # Drift 2: a language for chess engines
 
+[![Tests](https://github.com/Calombo23/drift/actions/workflows/test.yml/badge.svg)](https://github.com/Calombo23/drift/actions/workflows/test.yml)
+
 **New here?** Open the playground page (`web/playground.html`) and follow its eight-step lesson. It runs in any modern browser, phones included, and ends with an engine you can play against.
 
 Drift 2 turns `.drift` files into native programs. It keeps the left-to-right arrows of the first Drift, but it is a new, compiled language: old Drift programs won't run in it.
@@ -37,10 +39,10 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 | System | State |
 |---|---|
 | Linux, Intel or AMD | Tested fully |
-| Linux, ARM | Engine tested in an emulator: same search, move for move |
+| Linux, ARM | Tested fully, on a real machine |
 | Web browsers | Runs as WebAssembly, one thread; same moves as the normal build in a short check |
-| Windows | Compiles with MinGW gcc and with clang. Never run: test it before relying on it |
-| Mac, Intel or Apple | Compiles. Never run |
+| Windows | Tested fully, on a real machine, with MinGW gcc |
+| Mac, Intel or Apple | Compiles. Not yet run: the first tries found no free test machine |
 
 For colours in VS Code, copy `editor/drift-vscode` into your `.vscode/extensions` folder and restart it.
 
