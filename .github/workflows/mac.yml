@@ -1,13 +1,41 @@
 # The test suite on Macs. GitHub is often short of these, so they are kept apart from the other tests.
 # To try again by hand: Actions tab, "Mac tests", "Run workflow".
 name: Mac tests
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'   # every night at 4:17 UTC, until Apple Silicon has passed once
+permissions:
+  actions: read
+  contents: read
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.pick.outputs.os }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          os='["macos-15", "macos-26", "macos-26-intel"]'      # the first two are Apple Silicon
+          if [ "${{ github.event_name }}" = schedule ]; then
+            os='["macos-15", "macos-26"]'
+            for id in $(gh api "repos/${{ github.repository }}/actions/workflows/mac.yml/runs?per_page=50" -q '.workflow_runs[].id'); do
+              passed=$(gh api "repos/${{ github.repository }}/actions/runs/$id/jobs?filter=all" -q '[.jobs[] | select((.name | test("macos-(15|26)\\)")) and .conclusion == "success")] | length')
+              if [ "$passed" != 0 ]; then echo "Apple Silicon already passed in run $id"; os='[]'; break; fi
+            done
+          fi
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+          echo "Testing on: $os"
   test:
+    needs: plan
+    if: needs.plan.outputs.os != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, macos-26-intel]   # the first two are Apple Silicon
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
