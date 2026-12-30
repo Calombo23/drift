@@ -177,6 +177,8 @@ Each file starts with a short guide to using it. `eval_calm` and `network_calm` 
 
 Names in a library start with its own name (`uci_`, `eval_`, `network_`, `order_`), so they rarely clash with yours.
 
+**Your own library** is just another `.drift` file next to your program: `use "openings.drift"`. In the playground, tap **New library**. It is saved in that browser only.
+
 ## Search trees: minimax and pruning
 
 Describe a game in a `search` block and Drift writes the tree search.

@@ -329,7 +329,9 @@ function load(file, seen = new Set()) {
   return parse(lex(fs.readFileSync(file, 'utf8'), path.basename(file), file))
     .map(d => ({ ...d, dir: path.dirname(file) })).flatMap(d => {
       if (d.k !== 'use') return [d];
-      const out = load(path.resolve(path.dirname(file), d.v), seen), other = path.basename(d.v);
+      const full = path.resolve(path.dirname(file), d.v);
+      if (!fs.existsSync(full)) { try { fail(`Can't find "${d.v}"${fs.existsSync(full + '.drift') ? `. Did you mean "${d.v}.drift"?` : ''}`, d.line); } catch (e) { note(e); } return []; }
+      const out = load(full, seen), other = path.basename(d.v);
       sees.add(other); for (const x of USES.get(other) ?? []) sees.add(x);
       return out;
     });

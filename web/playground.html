@@ -26,6 +26,8 @@ button:disabled{opacity:.5;cursor:default}[hidden]{display:none!important}
 <body>
 <style>
 #top{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.pickrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}#make{background:var(--soft);border-radius:12px;padding:8px 12px 12px}#make label{font-weight:700;min-height:32px}#make button{background:var(--ink);color:var(--bg)}#libname{border:0;border-radius:10px;min-height:46px;padding:0 12px;font:16px "JetBrains Mono",monospace;background:var(--paper);color:var(--ink);width:100%}#oops{font-weight:700}#oops:empty{display:none}
+#jump{margin:0 16px 12px}#err:not([hidden])+#jump:not([hidden]){margin-top:12px}
 #card{background:var(--paper);border-radius:14px;padding:18px;display:grid;gap:10px;align-content:start}
 #card .try{border-top:2px solid var(--soft);padding-top:10px}
 #steps{display:flex;gap:6px}#steps button{flex:1;min-height:44px;padding:0;background:light-dark(#e2f8f5,#0d3231)}#steps [aria-current]{background:var(--ink);color:var(--bg)}
@@ -51,7 +53,8 @@ label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkb
 </style>
 <section class="band"><div class="in">
   <div id="top"><div><h1>Drift 2</h1><p>Write a chess engine, run it, then play against it.</p></div>
-  <select id="pick" aria-label="Program"></select></div>
+  <div class="col" style="gap:8px"><div class="pickrow"><select id="pick" aria-label="Program or library"></select><button id="add">New library</button></div>
+  <form id="make" hidden><label for="libname">Name of your library</label><div class="pickrow"><input id="libname" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="24" placeholder="openings"><button>Create</button></div><p id="oops" role="alert"></p></form></div></div>
   <div id="work" class="col">
     <div class="col">
       <div id="card"><div id="steps" aria-label="Lesson steps"></div><h2 id="ttl"></h2><div id="txt" class="col" style="gap:8px"></div><p class="try" id="tryit"></p></div>
@@ -60,7 +63,7 @@ label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkb
     </div>
     <div class="col">
       <div class="go"><button id="run">Run</button><button id="duel">Play against it</button><button id="reset">Reset</button></div>
-      <div id="res"><header><span id="state" role="status">Ready</span><button id="copy">Copy report</button></header><div id="err" role="alert" hidden></div><pre id="out" tabindex="0" aria-label="Output"></pre></div>
+      <div id="res"><header><span id="state" role="status">Ready</span><button id="copy">Copy report</button></header><div id="err" role="alert" hidden></div><button id="jump" hidden></button><pre id="out" tabindex="0" aria-label="Output"></pre></div>
       <details><summary>Settings</summary>
         <label><input type="checkbox" id="safe" checked> Find mistakes while running (slower)</label>
         <p>Text for <code>read_line()</code>, if your program reads any:</p>
@@ -94,7 +97,7 @@ label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkb
 .guide{background:var(--paper)}.cards{display:grid;gap:24px 32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
 .cards details{margin-top:10px}.cards details pre{max-height:420px;overflow:auto}.cards pre{margin:8px 0 0;background:light-dark(#e2f8f5,#0d3231);border-radius:10px;padding:12px 14px;overflow-x:auto;font-size:14px;line-height:1.6}
 </style>
-<section class="band guide"><div class="in"><h2>Libraries</h2><p>Put <code>use "uci.drift"</code> at the top of a program to use one.</p><div id="libs" class="cards"></div><h2 style="margin-top:20px">The language in one screen</h2><div id="ref" class="cards"></div></div></section>
+<section class="band guide"><div class="in"><h2>Libraries</h2><p>Put <code>use "uci.drift"</code> at the top of a program to use one. To write your own, tap <strong>New library</strong> at the top of this page. It is saved in this browser only, so copy it somewhere safe if it matters to you.</p><div id="libs" class="cards"></div><h2 style="margin-top:20px">The language in one screen</h2><div id="ref" class="cards"></div></div></section>
 
 <script src="lesson.js"></script>
 <script src="rules.js"></script>
@@ -149,16 +152,16 @@ function setup(d) {
   const get = src => { const module = { exports: {} }; new Function('module', 'require', src)(module, Object.assign(n => stubs[n], { main: null })); return module.exports; };
   self.D = get(d.driftc); self.W = get(d.wasm);
 }
-let last = '', mod;
+let last = '', mod, mine = [];
 onmessage = e => {
   const m = e.data;
   if (m.setup) { setup(m.setup); return; }
-  const key = m.check + m.code; let t = performance.now();
+  const key = JSON.stringify([m.check, m.code, m.libs]); let t = performance.now();
   try {
-    if (key !== last) { FILES.set('program.drift', m.code); const blobs = []; last = ''; mod = new WebAssembly.Module(W.compile(D.compileFile('program.drift', { web: blobs, check: m.check }), blobs)); last = key; }
+    if (key !== last) { FILES.set('program.drift', m.code); for (const f of mine) FILES.delete(f); mine = Object.keys(m.libs); for (const f of mine) FILES.set(f, m.libs[f]); const blobs = []; last = ''; mod = new WebAssembly.Module(W.compile(D.compileFile('program.drift', { web: blobs, check: m.check }), blobs)); last = key; }
   } catch (x) { postMessage({ error: String(x.message || x), known: x.constructor.name === 'DriftError' }); return; }
   const built = performance.now() - t; t = performance.now();
-  W.run(mod, { args: m.args || [], input: m.input || '', print: s => postMessage({ print: s }), limit: 300000 });
+  W.run(mod, { args: m.args || [], input: m.input || '', main: 'program.drift', print: s => postMessage({ print: s }), limit: 300000 });
   postMessage({ done: true, built, ran: performance.now() - t });
 };`;
 function start() {
@@ -168,27 +171,40 @@ function start() {
   worker.postMessage({ setup: DRIFT });
 }
 const halt = () => { worker.terminate(); start(); busy = false; const f = onDone; onDone = null; f?.end({ stopped: true }); };
-const send = (job, print) => new Promise(end => { busy = true; onDone = { print, end }; worker.postMessage(job); });
+const send = (job, print) => new Promise(end => { busy = true; onDone = { print, end }; worker.postMessage({ ...job, libs: myLibs() }); });
 
 // ---- editor
 const code = $('code');
 const sync = () => { $('hl').scrollTop = $('nums').scrollTop = code.scrollTop; $('hl').scrollLeft = code.scrollLeft; };
 function refresh() { $('hl').innerHTML = paint(code.value) + '\n\n'; $('nums').innerHTML = code.value.split('\n').map((_, i) => bad.has(i + 1) ? `<b>${i + 1}</b>` : i + 1).join('\n') + '\n\n'; $('nums').parentElement.style.height = Math.max(200, code.value.split('\n').length * 24 + 40) + 'px'; sync(); }
+const LIBCODE = n => `# What does your library do? Say it here.
+#
+# To use it, write this at the top of a program:
+#   use "${n}.drift"
+use "chess.drift"
+
+# Start names with "${n}_", so they never clash with other names
+fn ${n}_pieces(b: Board): int = count(b.side[WHITE] | b.side[BLACK])
+`;
+const isLib = p => !!p.lib, libs = () => PROGRAMS.filter(isLib);
+const addLib = n => { const p = { id: 'lib-' + n, name: n + '.drift', group: 'Your libraries', lib: true, code: LIBCODE(n) }; PROGRAMS.push(p); return p; };
+const myLibs = () => Object.fromEntries(libs().map(p => [p.name, p === cur ? code.value : recall('code-' + p.id) ?? p.code]));
 const store = (k, v) => { try { v === undefined ? localStorage.removeItem('drift2-' + k) : localStorage.setItem('drift2-' + k, v); } catch {} };
 const recall = k => { try { return localStorage.getItem('drift2-' + k); } catch { return null; } };
 const save = () => { store('at', cur.id); store('code-' + cur.id, code.value === cur.code ? undefined : code.value); };
 function open(p, text) {
   if (busy) halt();
-  cur = p; code.value = text ?? recall('code-' + p.id) ?? p.code; code.scrollTop = code.scrollLeft = 0; bad.clear(); $('pick').value = p.id;
+  cur = p; $('reset').textContent = p.lib ? 'Delete' : 'Reset'; $('run').textContent = runName(); $('copy').textContent = copyName(); $('jump').hidden = true; code.value = text ?? recall('code-' + p.id) ?? p.code; code.scrollTop = code.scrollLeft = 0; bad.clear(); $('pick').value = p.id;
   $('card').hidden = p.step === undefined;
   if (p.step !== undefined) {
     const s = LESSON[p.step]; $('ttl').textContent = s.title; $('txt').innerHTML = s.text.map(x => `<p>${x}</p>`).join(''); $('tryit').textContent = 'Try this: ' + s.tryit;
     $('steps').innerHTML = LESSON.map((x, i) => `<button aria-label="Step ${i + 1}: ${esc(x.title)}"${i === p.step ? ' aria-current="step"' : ''}>${i + 1}</button>`).join('');
   }
-  $('err').hidden = true; $('out').textContent = 'Press Run to see what this program does.'; $('state').textContent = 'Ready'; output = '';
+  $('err').hidden = true; $('out').textContent = p.lib ? 'This is a library. Tap Check to look for mistakes, then use it from any program.' : 'Press Run to see what this program does.'; $('state').textContent = 'Ready'; output = '';
   duelable(); refresh(); store('at', p.id);
 }
-const duelable = () => { $('duel').disabled = !PLAYS.test(code.value); };
+const duelable = () => { $('duel').disabled = cur.lib || !PLAYS.test(code.value); };
+const runName = () => cur.lib ? 'Check' : 'Run', copyName = () => cur.lib ? 'Copy library' : 'Copy report';
 function changed() { bad.clear(); refresh(); duelable(); save(); }
 function insert(s, back = 0) {
   code.focus();
@@ -197,17 +213,20 @@ function insert(s, back = 0) {
 }
 function explain(m) { // compiler messages: mark the lines
   bad.clear();
-  const text = m.error.split('\n').map(l => l.replace(/^program\.drift:(\d+): /, (_, n) => { bad.add(+n); return `Line ${n}: `; }).replace(/^(\w+\.drift):(\d+): /, 'In $1, line $2: ')).join('\n').replace(/program\.drift, line/g, 'this program, line');
+  const own = cur.lib ? cur.name : 'program.drift', other = libs().find(p => p !== cur && m.error.includes(p.name + ':'));
+  $('jump').hidden = !other; if (other) { $('jump').textContent = `Open ${other.name}`; $('jump').onclick = () => { open(other); bad = new Set([...m.error.matchAll(/^(\w+\.drift):(\d+): /gm)].filter(x => x[1] === other.name).map(x => +x[2])); $('err').textContent = m.error.split('\n').filter(l => l.startsWith(other.name)).map(l => l.replace(/^\w+\.drift:(\d+)/, 'Line $1')).join('\n'); $('err').hidden = false; $('state').textContent = 'Has mistakes'; refresh(); }; }
+  const text = m.error.split('\n').map(l => (l.startsWith(own + ':') ? 'program.drift' + l.slice(own.length) : l).replace(/^program\.drift:(\d+): /, (_, n) => { bad.add(+n); return `Line ${n}: `; }).replace(/^(\w+\.drift):(\d+): /, 'In $1, line $2: ')).join('\n').replace(/program\.drift, line/g, 'this program, line');
   $('err').textContent = m.known || /^This browser/.test(text) ? text : `Drift itself failed here. Please report it.\n${text}`; $('err').hidden = false; refresh();
 }
 async function run() {
   if (busy) { halt(); return; }
   code.blur(); output = ''; $('out').textContent = ''; $('err').hidden = true; bad.clear(); refresh();
-  $('run').textContent = 'Stop'; $('state').textContent = 'Running';
+  $('jump').hidden = true; $('run').textContent = 'Stop'; $('state').textContent = cur.lib ? 'Checking' : 'Running'; const from = cur;
   $('res').scrollIntoView({ block: 'nearest' });
-  const m = await send({ code: code.value, check: $('safe').checked, args: cur.args, input: $('input').value }, s => { output += s; $('out').textContent = output; $('out').scrollTop = 1e7; });
-  $('run').textContent = 'Run';
-  if (m.error) { $('state').textContent = 'Not run yet'; $('out').textContent = ''; explain(m); return; }
+  const m = await send({ code: cur.lib ? `use "${cur.name}"\nfn main()\nend\n` : code.value, check: $('safe').checked, args: cur.args, input: $('input').value }, s => { output += s; $('out').textContent = output; $('out').scrollTop = 1e7; });
+  $('run').textContent = runName(); if (cur !== from) return;
+  if (m.error) { $('state').textContent = cur.lib ? 'Has mistakes' : 'Not run yet'; $('out').textContent = ''; explain(m); return; }
+  if (cur.lib) { $('state').textContent = m.stopped ? 'Stopped' : 'No mistakes found'; $('out').textContent = m.stopped ? '' : `To use it, write this at the top of a program:\n\nuse "${cur.name}"`; return; }
   const hurt = /^(.*)Line (\d+): position .*$/m.exec(output); if (hurt && !(+hurt[2] > code.value.split('\n').length)) { bad = new Set([+hurt[2]]); refresh(); }
   $('state').textContent = m.stopped ? 'Stopped' : `Finished in ${m.ran < 1000 ? Math.max(1, Math.round(m.ran)) + ' ms' : (m.ran / 1000).toFixed(1) + ' s'}`;
   if (!output) $('out').textContent = m.stopped ? '' : PLAYS.test(code.value) ? 'It works, but this program waits for a chessboard. Tap "Play against it".' : 'The program finished without printing anything. Use say("...") to print.';
@@ -255,8 +274,26 @@ $('undo').onclick = () => { const l = [...g.moves]; l.pop(); while (l.length && 
 addEventListener('keydown', e => { if (e.key === 'Escape' && !$('boardbox').hidden) $('close').onclick(); });
 
 // ---- wiring
-const groups = [...new Set(PROGRAMS.map(p => p.group))];
-$('pick').innerHTML = groups.map(x => `<optgroup label="${x}">${PROGRAMS.filter(p => p.group === x).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+function list() {
+  const groups = [...new Set(PROGRAMS.map(p => p.group))].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+  $('pick').innerHTML = groups.map(x => `<optgroup label="${x}">${PROGRAMS.filter(p => p.group === x).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+}
+const ORDER = ['Lesson: build your first engine', 'Yours', 'Your libraries', 'Examples'];
+const TAKEN = new Set([...Object.keys(DRIFT.lib), 'program.drift', 'lesson.drift']);
+const nameTrouble = n => !n ? 'Give your library a name.' : !/^[a-z][a-z0-9_]*$/.test(n) ? 'Use small letters, numbers and _ only, and start with a letter.' : TAKEN.has(n + '.drift') || WORDS.has(n) ? `Drift already uses the name "${n}". Pick another.` : libs().some(p => p.name === n + '.drift') ? 'You already have a library with that name.' : '';
+const saveNames = () => store('libs', JSON.stringify(libs().map(p => p.name.slice(0, -6))));
+try { for (const n of JSON.parse(recall('libs') ?? '[]')) if (!nameTrouble(n)) addLib(n); } catch {}
+list();
+$('add').onclick = () => { const f = $('make'); f.hidden = !f.hidden; $('oops').textContent = ''; if (!f.hidden) $('libname').focus(); };
+$('make').onsubmit = e => {
+  e.preventDefault(); const n = $('libname').value.trim().replace(/\.drift$/, ''), t = nameTrouble(n); $('oops').textContent = t; if (t) return;
+  const p = addLib(n); saveNames(); list(); $('libname').value = ''; $('make').hidden = true; open(p);
+};
+let sure = 0;
+function remove() { // two taps
+  if (Date.now() - sure > 4000) { sure = Date.now(); $('reset').textContent = 'Really?'; setTimeout(() => { if (cur.lib) $('reset').textContent = 'Delete'; }, 4000); return; }
+  sure = 0; const p = cur; store('code-' + p.id); PROGRAMS.splice(PROGRAMS.indexOf(p), 1); saveNames(); list(); open(PROGRAMS.find(x => x.id === 'mine'));
+}
 $('pick').onchange = () => open(PROGRAMS.find(p => p.id === $('pick').value));
 $('steps').onclick = e => { const b = e.target.closest('button'); if (b) { open(PROGRAMS[[...$('steps').children].indexOf(b)]); $('card').scrollIntoView({ block: 'nearest' }); } };
 $('keys').innerHTML = KEYS.map(k => `<button>${esc(k[0])}</button>`).join('');
@@ -265,11 +302,12 @@ $('ref').innerHTML = REF.map(([h, c]) => `<article><h3>${h}</h3><pre>${paint(c)}
 $('libs').innerHTML = LIBS.map(([n, t, c]) => `<article><h3>${n}</h3><p>${esc(t)}</p><pre>${paint(c)}</pre><details data-lib="${n}"><summary>Read the library</summary></details></article>`).join('');
 $('libs').addEventListener('toggle', e => { const d = e.target; if (d.open && !d.querySelector('pre')) { const x = document.createElement('pre'); x.innerHTML = paint(DRIFT.lib[d.dataset.lib]); d.append(x); } }, true);
 $('run').onclick = run;
-$('reset').onclick = () => { store('code-' + cur.id); open(cur, cur.code); };
+$('reset').onclick = () => { if (cur.lib) { remove(); return; } store('code-' + cur.id); open(cur, cur.code); };
 $('copy').onclick = async () => {
-  const text = `Drift 2 report\nProgram: ${cur.name}\n\n${code.value}\n--- result: ${$('state').textContent}\n${$('err').hidden ? '' : $('err').textContent + '\n'}${output.slice(-3000)}`;
+  const used = libs().filter(p => code.value.includes(`"${p.name}"`)).map(p => `--- ${p.name}\n${myLibs()[p.name]}`).join('\n');
+  const text = cur.lib ? code.value : `Drift 2 report\nProgram: ${cur.name}\n\n${code.value}\n${used}--- result: ${$('state').textContent}\n${$('err').hidden ? '' : $('err').textContent + '\n'}${output.slice(-3000)}`;
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch { $('out').textContent = text; $('copy').textContent = 'Shown below'; }
-  setTimeout(() => { $('copy').textContent = 'Copy report'; }, 1600);
+  setTimeout(() => { $('copy').textContent = copyName(); }, 1600);
 };
 code.oninput = changed; code.onscroll = sync;
 code.onkeydown = e => {
@@ -281,9 +319,12 @@ code.onkeydown = e => {
   }
 };
 start();
-const boot = d => { const p = PROGRAMS.find(x => x.id === (d?.id ?? recall('at'))) ?? PROGRAMS[0]; open(p, typeof d?.code === 'string' ? d.code : undefined); };
+const boot = d => {
+  for (const [n, c] of Object.entries(d?.libs ?? {})) if (!nameTrouble(n.slice(0, -6))) { store('code-' + addLib(n.slice(0, -6)).id, c); saveNames(); list(); }
+  const p = PROGRAMS.find(x => x.id === (d?.id ?? recall('at'))) ?? PROGRAMS[0]; open(p, typeof d?.code === 'string' ? d.code : undefined);
+};
 const hot = window.claude?.hot;
-hot?.snapshot?.(() => ({ id: cur.id, code: code.value }));
+hot?.snapshot?.(() => ({ id: cur.id, code: code.value, libs: myLibs() }));
 if (hot?.ready) hot.ready(boot); else boot(hot?.data);
 }
 </script>

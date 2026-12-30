@@ -29,4 +29,5 @@ module.exports = ({ runs, wrong, main }) => {
   wrong('mistakes in an unused copy are found', E + 'fn f[us: Side](x: int): int = x + zz\n' + main('  say(1)'), /Unknown name "zz"/);
   runs('unused copies are fine', E + 'fn f[us: Side, deep: bool](x: int): int = if deep then x + us else x\nfn g[n: int](): int = n\n' + main('  say(1)'), '1');
   runs('both ways of finding sliding moves', 'use "ROOT/chess.drift"\n'.replace('ROOT', require('path').join(__dirname, '..')) + main('  0 -> wrong\n  0x9E3779B97F4A7C15 -> r: u64\n  each i in 0 upto 20000\n    r ^ r << 13 -> r\n    r ^ r >> 7 -> r\n    r ^ r << 17 -> r\n    bits(r) & bits(r >> 9 ^ r << 5) -> occ\n    i & 63 -> s\n    if rook(s, occ) != rook_slow(s, occ) or bishop(s, occ) != bishop_slow(s, occ) then 1 ->+ wrong\n  end\n  say(wrong)'), '0');
+  wrong('missing library names the line', 'use "nowhere.drift"\n' + main('  say(1)'), /:1: Can't find "nowhere\.drift"/);
 };

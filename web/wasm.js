@@ -526,7 +526,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
 
   // Runs a compiled program. `print` gets pieces of text; returns when the program ends.
   const DONE = {};
-  function run(module, { args = [], input = '', print, limit = Infinity }) {
+  function run(module, { args = [], input = '', print, limit = Infinity, main = '' }) {
     let mem, at = 0, eof = false, word = 0, buf = '', printed = 0;
     const enc = new TextEncoder(), dec = new TextDecoder(), src = enc.encode(input), t0 = performance.now();
     const u8 = () => new Uint8Array(mem.buffer), read = a => { const m = u8(); let e = a; while (m[e]) e++; return m.subarray(a, e); };
@@ -540,7 +540,7 @@ static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i 
       dr_word: (a, i) => slot(enc.encode(dec.decode(read(a)).trim().split(/[ \t]+/)[i] ?? '')), dr_arg: i => slot(enc.encode(args[i] ?? '')),
       strcmp(a, b) { const x = read(a), y = read(b); for (let i = 0; ; i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d || i >= x.length) return d; } },
       atoll: a => { const m = /^\s*[-+]?\d+/.exec(dec.decode(read(a))); return m ? BigInt.asIntN(64, BigInt(m[0].trim().replace('+', ''))) : 0n; },
-      outside: (i, n, f, l) => { emit(`Line ${l}: position ${i} is outside 0 to ${n - 1n}\n`); throw DONE; },
+      outside: (i, n, f, l) => { const file = dec.decode(read(f)); emit(`${main && file !== main ? `In ${file}, line` : 'Line'} ${l}: position ${i} is outside 0 to ${n - 1n}\n`); throw DONE; },
     };
     const inst = new WebAssembly.Instance(module, { env }); mem = inst.exports.memory;
     try { inst.exports.main(); }
