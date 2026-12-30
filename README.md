@@ -334,3 +334,7 @@ It is clearly stronger than before and still has almost no chance against Stockf
 - `web/wasm.js` turns programs into WebAssembly without any other compiler; `web/lesson.js` the lesson
 - `.github/workflows/test.yml` tests everything on Linux, Windows and Mac, once the project is on GitHub
 - `tests/` the test suite; `editor/` colours for VS Code
+
+## Licence
+
+MIT, copyright 2026 Calombo23. You may use, change and share Drift, also in paid software, as long as you keep the notice in `LICENSE`.
