@@ -1,0 +1,47 @@
+# The smallest complete example of "search": tic-tac-toe, solved to the end.
+struct Grid
+  taken: bits[2]        # squares taken by each player
+end
+struct Spots
+  n: int
+  m: u8[9]
+end
+
+fn won(b: Grid, who: int): bool
+  b.taken[who] -> x
+  each w in 0 upto 8
+    if x & LINES[w] == LINES[w] then return yes
+  end
+  return no
+end
+table LINES[w: 8]: bits = if w < 3 then bits(0b111) << w * 3 else if w < 6 then bits(0b1001001) << w - 3 else if w == 6 then 0b100010001 else 0b1010100
+
+search solve(b: Grid)
+  moves l: Spots
+    if won(b, 1 - us) then return        # the game is over: no moves
+    each s in ~(b.taken[0] | b.taken[1]) & bits(0b111111111)
+      s -> l.m[l.n]
+      1 ->+ l.n
+    end
+  end
+  play m
+    bit(m) ->| b.taken[us]
+  end
+  none
+    return if won(b, 1 - us) then ply - 100 else 0
+  end
+  leaf
+    return if won(b, 1 - us) then ply - 100 else 0
+  end
+end
+
+fn main()
+  var b: Grid
+  0 -> b.taken
+  solve[0, MINIMAX](b, 9) -> v
+  say("minimax     score ", v, "  positions ", solve_nodes)
+  solve[0, ALPHABETA](b, 9) -> v
+  say("alpha-beta  score ", v, "  positions ", solve_nodes)
+  solve[0, PVS](b, 9) -> v
+  say("pvs         score ", v, "  positions ", solve_nodes)
+end

@@ -1,0 +1,7 @@
+out/
+*.exe
+*.o
+/engine
+/selfplay
+/train
+games*.txt

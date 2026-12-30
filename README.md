@@ -1,1 +1,334 @@
-# drift
+# Drift 2: a language for chess engines
+
+**New here?** Open the playground page (`web/playground.html`) and follow its eight-step lesson. It runs in any modern browser, phones included, and ends with an engine you can play against.
+
+Drift 2 turns `.drift` files into native programs. It keeps the left-to-right arrows of the first Drift, but it is a new, compiled language: old Drift programs won't run in it.
+
+## Start
+
+You need Node.js and gcc or clang.
+
+```
+node driftc.js test                                       check that everything works (about a minute)
+node driftc.js build engine.drift -o engine --pgo bench   build the engine, fastest
+./engine bench                                            measure its speed
+```
+
+Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En Croissant, to play against it.
+
+| Command | What it does |
+|---|---|
+| `build FILE -o NAME` | Makes a program |
+| `run FILE` | Makes it and runs it |
+| `match A B` | Plays two engines and says whether the difference is luck |
+| `tune FILE` | Improves every `tune` number by self-play |
+| `test` | Runs the test suite |
+| `c FILE` | Prints the C code |
+
+| Option for `build` | What it does |
+|---|---|
+| `--check` | Stops at any out-of-range position and names the line, and checks `follow` blocks. Slower; use while developing |
+| `--pgo "args"` | Builds, runs the program with `args` to see what is hot, then rebuilds |
+| `--cc clang` | Picks the C compiler. gcc is the default |
+| `--arch x86-64-v3` | Builds for other computers. The default fits only processors like yours |
+
+**Which computers?**
+
+| System | State |
+|---|---|
+| Linux, Intel or AMD | Tested fully |
+| Linux, ARM | Engine tested in an emulator: same search, move for move |
+| Web browsers | Runs as WebAssembly, one thread; same moves as the normal build in a short check |
+| Windows | Compiles with MinGW gcc and with clang. Never run: test it before relying on it |
+| Mac, Intel or Apple | Compiles. Never run |
+
+For colours in VS Code, copy `editor/drift-vscode` into your `.vscode/extensions` folder and restart it.
+
+## What top engines need, and what Drift gives them
+
+Based on the source code of Stockfish (C++) and Reckless (Rust), read in December 2026.
+
+| Need | In Drift |
+|---|---|
+| 64-bit boards | `bits` type; `each s in b` visits every set square; `count` `first` `last` `pext` `pdep` |
+| No mixing of squares and boards | `bits` and `int` never mix by accident: the compiler asks for `bit(square)` |
+| Separate code per side and node type | `fn gen[us: Side, mode: int](...)` makes one compiled copy per combination |
+| No mixing of pieces and sides | Named enums are separate types |
+| Lookup tables | `table KNIGHT_AT[s: 64]: bits = ...` fills itself when the program starts |
+| Fast neural-network evaluation | Array formulas: `acc + W[add] - W[sub] -> next` becomes one SIMD loop |
+| Compact hash table entries | `struct Entry: 16` refuses to compile at any other size |
+| Hash table shared by threads | `shared var` uses lock-free relaxed atomics; large tables ask for huge pages |
+| Hiding memory delays | `prefetch(tt[slot(key)])` |
+| Many threads | `parallel n work` runs `work(0)` to `work(n-1)`; `own var` is private to each |
+| Tree search with pruning | `search` blocks: minimax, alpha-beta and PVS, with hash table, clock and threads, from one description |
+| Network updates without bugs | `follow` works them out and `--check` verifies them |
+| Numbers found by testing | `tune` and `match` |
+| No pauses | No garbage collector, no hidden memory allocation |
+
+## The language
+
+```
+const SLOTS = 1 << 22           # known when compiling
+enum Piece: PAWN, KNIGHT, NONE  # a new type with these values
+var nodes: u64                  # shared by the program, starts at 0
+
+fn double(n: int): int = n * 2
+
+fn example(b: Board, var l: Moves)   # b is read-only, l can change
+  5 -> x                        # new variable, type worked out
+  7 -> y: u8                    # or stated
+  1 ->+ x                       # add. Also ->-  ->|  ->&  ->^
+  if x > 3 and y != 0
+    say("x is ", x)
+  else
+    say("small")
+  end
+  if x == 0 then return         # the one-line form needs no end
+  each s in b.piece[PAWN]       # every pawn's square
+    x + s -> x
+  end
+  each i in 0 upto 8            # 0 to 7. "0 to 8" includes 8
+    if i == 3 then skip         # next turn; "stop" leaves the loop
+  end
+  (if x > 9 then 1 else 2) -> z
+  z then double then say        # same as say(double(z))
+end
+```
+
+- **Types:** `int` (32 bits), `i8 i16 i32 i64`, `u8 u16 u32 u64`, `bits`, `bool`, `text`, structs, and arrays such as `i16[768, 256]`.
+- **Positions start at 0** here, unlike the first Drift, because squares do.
+- **Bit operators come before comparisons:** `a & b == 0` means `(a & b) == 0`. In C it doesn't, a classic bug. `^` is XOR.
+- **Whole arrays:** `+ - *`, `clamp`, `min`, `max` and `abs` work on every element; `sum` adds them up.
+- **Everything starts at 0.** In the hottest code, `raw var l: Moves` skips the zeroing and starts with junk, so fill it before you read it.
+- **Small types wrap:** storing 300 in a `u8` keeps 44.
+- **Data files:** `var net: Net = file "net.bin"` puts a file's bytes in the program. Sizes must match.
+- **Other built-ins:** `flip` `mulhi` `clock_ms` `read_line` `input_ready` `input_open` `arg` `word` `char` `number` `write` `write_char` `crash`. Convert with a type name: `int(x)`.
+
+### Names and files
+
+A file sees its own names and those of the files it `use`s. A library never sees names from your program, so a variable of yours can't change what the library does. Two files still can't define the same name.
+
+### Enums catch mix-ups
+
+```
+enum Piece: PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE
+enum Side: WHITE, BLACK
+
+table VALUE[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
+```
+
+A `Side` never passes for a `Piece`: comparing them, storing one as the other, or looking up `VALUE[side]` is an error. Calculating with an enum gives an `int`; `Piece(x)` turns a number back. `each p in Piece` visits every value, and `say` prints its name. `table` can be a written-out list, as here, or a formula. With several inputs, write a list of lists.
+
+### when
+
+```
+when piece
+  is KNIGHT, BISHOP then return 3
+  is ROOK
+    say("a rook")
+    return 5
+  else return 0
+end
+```
+
+It works on numbers, enums and text. For an enum without `else`, forgetting a value is an error, so adding a new one later shows you every place to update.
+
+### One copy for each case, chosen for you
+
+```
+fn play[us: Side](var b: Board, m: int)     # compiled once for WHITE, once for BLACK
+
+play[WHITE](b, m)      # known now: a direct call
+play[b.turn](b, m)     # known only while running: Drift jumps to the right copy
+```
+
+Inputs in `[ ]` can be an enum, `bool`, or a range such as `depth: 1 to 4`. With plain `int` the value must be known when compiling.
+
+### Text with values
+
+`say("depth {d} score {s * 2}")` works in `say` and `write`. Write `{{` for a plain brace.
+
+## Search trees: minimax and pruning
+
+Describe a game in a `search` block and Drift writes the tree search.
+
+```
+search think(b: Board)
+  moves l: Moves          # fill l with the legal moves
+    gen[us, ALL](b, l)
+  end
+  play m                  # make move m; b is a fresh copy
+    play[us](b, m)
+  end
+  none                    # no legal moves: checkmate or stalemate
+    return if in_check[us](b) then ply - MATE else 0
+  end
+  leaf                    # full depth reached: score the position
+    return material[us](b)
+  end
+end
+
+think[WHITE, PVS](b, 6) -> score      # then read think_move, think_nodes, think_cuts
+```
+
+Scores are always from the point of view of the side to move. `us` is that side: 0 or 1. Turns must alternate.
+
+Pick the method when you call it:
+
+| Method | What it does |
+|---|---|
+| `MINIMAX` | Visits everything. Slow, but a perfect reference for finding bugs |
+| `ALPHABETA` | Skips branches that can't change the result. Same score as minimax |
+| `PVS` | Alpha-beta that tests later moves with a quick yes/no search first. Same score |
+
+Optional parts make it stronger. `MINIMAX` ignores all of them except `check`, `begin`, `halt` and `report`.
+
+| Part | What you write | Changes the score? |
+|---|---|---|
+| `order m` | Return a number; higher is tried first | No, it only makes pruning work better |
+| `memory key, size` | One line, such as `memory b.key, 1 << 22`. A hash table of positions already searched, shared by all threads. 16 bytes per entry | It can: it may reuse a deeper result |
+| `win n` | One line. Scores above `n` are forced wins. Needed with `memory` | No |
+| `check` | Return `yes` if the side to move is in check. Other parts then see it as `checked` | No |
+| `estimate` | Return a quick score; `ply` is available. Other parts then see it as `static`. It is 0 on the main line and in check | No |
+| `draw` | Return `yes` for repetitions and similar draws | Yes, to 0 |
+| `extend` | Return extra plies for this position, or a negative number for fewer. `known` is the remembered move, 0 if none | It can |
+| `cut` | Return a score to end this whole branch. Not asked on the main line | It can |
+| `pass` | Change `b` so that the turn is given up, and return `yes`. If the score is still too good, the branch ends (null move) | It can |
+| `drop m` | Return `yes` to skip this move | It can |
+| `reduce m` | Return how many plies less to search this move. Surprises are searched again in full | It can |
+| `learn m` | Runs when move `refuter` ends a branch: once for it with `good` = yes, then for each move tried before it with `good` = no | No, helps `order` |
+| `begin` | Runs once in each thread before it starts; `thread` is its number | No |
+| `halt` | Return `yes` to stop the search. Asked regularly, by the main thread only | |
+| `report` | Runs after each finished depth; sees `score`, `move`, `nodes` and `ms` | No |
+
+What the parts can use besides `us`: `ply` (moves from the start) almost everywhere; `depth`, `alpha` and `beta` in `leaf`, `cut`, `pass`, `drop` and `reduce`; `nth` (0 is the first move) in `drop` and `reduce`; `best` in `drop`; `pv` (1 on the main line) in every part tied to a position. The list struct needs a field `n` and an array `m`.
+
+### Time limits and threads
+
+```
+think_deepen[WHITE, PVS](b, 60, 300, 500, 2) -> score
+```
+
+This searches depth 1, 2, 3 and so on up to 60. It starts no new depth after 300 ms, always stops at 500 ms, and uses 2 threads. The result comes from the last finished depth. Afterwards read `think_move` and `think_total` (positions, all threads). `think_stop` is `yes` once the search has been told to stop: long-running `leaf` code should look at it. `think_recall(b)` gives the remembered move for a position, and `think_forget()` empties the memory.
+
+`tictactoe.drift` is the smallest full example, `minimax.drift` compares the methods on chess, and `engine.drift` uses every part.
+
+## Is it better, or just lucky?
+
+```
+node driftc.js match new.drift old.drift --threads 2 --games 2000
+```
+
+`match` plays each random opening twice, once from each side, then reports the Elo difference and the range it probably lies in. It plays at least 200 games, then stops early once it is about 95% sure either that A is better or that A is not at least 5 Elo better. Any UCI engine works, not only Drift ones: give the program's name in place of a `.drift` file.
+
+By default each move gets 5000 positions, so a busy computer doesn't disturb the result, but speed differences don't show either. Use `--ms 100` to give time instead.
+
+## Numbers that tune themselves
+
+Write `tune` before any number you guessed:
+
+```
+if static - (tune 85 in 30 to 180) * depth >= beta then return static
+```
+
+A normal build treats it as plain 85. Without limits, `tune 85` may go from half to double. Then:
+
+```
+node driftc.js tune engine.drift --minutes 60 --threads 2 --write
+```
+
+Drift nudges all the numbers at random, plays the two versions against each other and leans towards the winner (a method called SPSA). At the end it plays the new numbers against the old ones, and `--write` changes your file only if the new ones look at least 90% likely to be better. Good tuning needs tens of thousands of games, so leave it running overnight. A `tune` number can't be used where a value must be known when compiling, such as a `const`.
+
+## Neural networks that keep themselves up to date
+
+The first layer of a chess network is a sum of rows, one per piece. Recomputing it is slow, so engines add and subtract rows as pieces move. That code is a classic source of hidden bugs. `follow` writes it for you:
+
+```
+var net: Net = file "net.bin"      # the file becomes part of the program
+
+follow view(b: Board)
+  rows net.input                   # one row per piece and square
+  start net.bias
+  plies 128                        # how deep the search can go
+  changed old                      # every square where b and old differ
+    ...
+  end
+  row s                            # which row stands on square s, seen by side `who`; -1 for none
+    ...
+  end
+end
+
+view_at(b, ply)                    # brings view_sum[ply, side] up to date
+```
+
+It compares positions instead of trusting your move code, so it can't drift out of step as long as `changed` is right. `old` can be any earlier position, so compare everything that `row` depends on. Build with `--check` to verify every single update.
+
+### Training
+
+```
+node driftc.js build selfplay.drift -o selfplay --pgo "1 40"
+./selfplay 1 30000 > games1.txt                 # number 1 is the seed: use a new one each time
+cc -O3 -march=native -ffast-math train.c -o train -lm -lpthread
+./train net.bin 30 games1.txt
+```
+
+No graphics card needed for a network this small. `selfplay` uses the current engine, so a better network makes better games for the next one.
+
+## Measured speed
+
+Same algorithms in Drift and in hand-written C++ (`bench/`), on a 2-core Intel Xeon with AVX-512, 30 December 2026. Median of 11 runs; differences under about 10% are noise on this machine.
+
+| Test | Drift, gcc | C++, gcc | Drift, clang | C++, clang |
+|---|---|---|---|---|
+| Legal moves, million positions/s | 1016 | 1050 | 1088 | 1108 |
+| Neural-net update + evaluate, thousand/s | 7029 | 6550 | 5961 | 6954 |
+
+Run `sh bench/run.sh` to repeat it. The C++ neural-net test needs AVX-512.
+
+Drift goes through the same compilers as C and C++, so it can match them but has no way to be reliably faster. Telling the C compiler which inputs never overlap, as Rust does, was tried and made no measurable difference, so it was left out.
+
+## The engine
+
+A full UCI engine: a `search` block with every part in use, threads, and a small neural network trained only on its own games. Nothing was copied from another engine's network or games.
+
+How it got stronger on 30 December 2026, each step measured with `match` at 5000 positions per move:
+
+| Step | Elo against the step before | Likely range | Games |
+|---|---|---|---|
+| Hand-made evaluation | start | | |
+| Three rounds of network training (128 wide) | +129, +114, +70 | | 346, 320, 558 |
+| Tuned search numbers | +18 | +8 to +28 | 2436 |
+| Losing captures judged and tried last | +71 | +49 to +93 | 408 |
+| History kept from move to move | +41 | +26 to +58 | 858 |
+| Bad captures and moves into danger pruned | +40 | +24 to +56 | 1000 |
+| Narrow search windows | +55 | +37 to +74 | 644 |
+| Shallower first look where nothing is remembered | +13 | -1 to +28 | 1000 |
+| Network 256 wide, 8 output layers | +41 | +25 to +57 | 936 |
+| The same, with 10 million new positions | +29 | +16 to +42 | 1300 |
+| Tuned again | +14 | +4 to +23 | 2400 |
+
+Tried and left out, because they didn't clearly help: scoring moves by the move before, reducing by history, and a deeper null move.
+
+These don't simply add up: beating your own older versions overstates progress, and matches that stop early lean high. At 50 ms per move, the engine scored 68.1% over 202 games against the version from after the first tuning: +131 Elo, likely +102 to +163.
+
+Against Stockfish 19 (the "lite" WebAssembly build, one thread, 0.1 s per move):
+
+| Stockfish's setting | Hand-made evaluation | After the first tuning | Now |
+|---|---|---|---|
+| 3000 | 3 / 20 | 9.5 / 40 | 15 / 40 |
+| Full strength | 0.5 / 12 | 1.5 / 20 | 0.5 / 20 |
+
+It is clearly stronger than before and still has almost no chance against Stockfish at full strength. These are quick games on one computer, not a rating.
+
+## Files
+
+- `driftc.js` the compiler; `match.js` the match tester and tuner
+- `chess.drift` board, attacks, legal moves: reuse it in your own engine
+- `brain.drift` evaluation and search; `engine.drift` the UCI part; `net.bin` the network
+- `selfplay.drift`, `train.c` make training games and train on them
+- `minimax.drift`, `tictactoe.drift` the `search` block in use
+- `perft.drift`, `nnue.drift`, `bench/` rules check and speed tests
+- `web/index.html` play the engine; `web/playground.html` write Drift in a browser; `web/build.sh` rebuilds both
+- `web/wasm.js` turns programs into WebAssembly without any other compiler; `web/lesson.js` the lesson
+- `.github/workflows/test.yml` tests everything on Linux, Windows and Mac, once the project is on GitHub
+- `tests/` the test suite; `editor/` colours for VS Code

@@ -1,0 +1,43 @@
+# Counts every legal game path to a fixed depth.
+# The totals are published, so a match proves the rules are right.
+use "chess.drift"
+
+fn perft[us: Side](b: Board, depth: int): u64
+  raw var l: Moves
+  if depth == 1
+    gen[us, COUNT](b, l)
+    return l.n
+  end
+  gen[us, ALL](b, l)
+  0 -> total: u64
+  each i in 0 upto l.n
+    b -> next
+    play[us](next, l.m[i])
+    perft[1 - us](next, depth - 1) ->+ total
+  end
+  return total
+end
+
+var nodes: u64
+var wrong: int
+
+fn test(fen: text, depth: int, expected: u64)
+  var b: Board
+  set_fen(b, fen, 0)
+  perft[b.turn](b, depth) -> n
+  write(if n == expected then "ok     " else "WRONG  ")
+  say("depth {depth}  {n}  {fen}")
+  if n != expected then 1 ->+ wrong
+  n ->+ nodes
+end
+
+fn main()
+  clock_ms() -> t0
+  test("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 6, 119060324)
+  test("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 5, 193690690)
+  test("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 7, 178633661)
+  test("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 6, 706045033)
+  test("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 5, 89941194)
+  max(clock_ms() - t0, 1) -> ms
+  say("{wrong} wrong, {nodes} positions in {ms} ms, {nodes / 1000 / ms} million per second")
+end

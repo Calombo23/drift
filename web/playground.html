@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Drift 2 playground</title>
+<meta name="claude:search" content="Write, run and play chess engines in Drift 2, a small programming language for chess engines. It has a code editor, an eight-step lesson that ends with an engine you can play on a chessboard, and ready examples, on a lagoon-teal page. Also: code playground, compiler, chess programming tutorial, online IDE.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#19bdb6,#05302f);--ink:light-dark(#04282a,#dcf7f3);--paper:light-dark(#fff,#0a2021);--soft:light-dark(#8ae3dc,#0c4644);--hot:#ff6a55;--key:light-dark(#b3261a,#ff9c8c);--str:light-dark(#00665f,#5fe0d2);--num:light-dark(#7a3b00,#ffd08a);--dim:light-dark(#54706f,#8fb3b0);--sqa:light-dark(#f1fbf9,#b9dcd8);--sqb:light-dark(#3c8f92,#2c7376)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 17px/1.5 "Familjen Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,6vw,46px);line-height:1.05}h2{font-size:26px;line-height:1.1}h3{font-size:19px}
+code,pre,textarea{font-family:"JetBrains Mono",ui-monospace,monospace}
+p code,li code{font-size:.88em;overflow-wrap:anywhere;background:light-dark(#e2f8f5,#0d3231);padding:1px 5px;border-radius:5px}
+button,select{font:700 16px/1.1 "Familjen Grotesk",system-ui,sans-serif;color:var(--ink);background:var(--soft);border:0;border-radius:10px;min-height:46px;padding:0 14px;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.5;cursor:default}[hidden]{display:none!important}
+:focus-visible,.ed:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+.band{padding:18px max(4vw,14px)}.in{max-width:1240px;margin:auto;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.row{display:flex;gap:8px;overflow-x:auto;padding:3px}.row>*{flex:none}
+.k{color:var(--key);font-weight:700}.s{color:var(--str)}.n{color:var(--num)}.c{color:var(--dim)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#top{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+#card{background:var(--paper);border-radius:14px;padding:18px;display:grid;gap:10px;align-content:start}
+#card .try{border-top:2px solid var(--soft);padding-top:10px}
+#steps{display:flex;gap:6px}#steps button{flex:1;min-height:44px;padding:0;background:light-dark(#e2f8f5,#0d3231)}#steps [aria-current]{background:var(--ink);color:var(--bg)}
+.go{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.6fr) auto;gap:8px}
+#run,#duel{min-height:52px;font-size:18px}#run{background:var(--hot);color:#2b0500}#duel{background:var(--ink);color:var(--bg)}
+.ed{background:var(--paper);border-radius:14px;height:320px;max-height:min(62vh,560px);display:grid;grid-template-columns:44px minmax(0,1fr);overflow:hidden}
+#nums,#hl,#code{margin:0;padding:14px 0;font-size:16px;line-height:24px;white-space:pre;tab-size:2;font-variant-ligatures:none;letter-spacing:0}
+#nums{text-align:right;padding-right:10px;color:var(--dim);overflow:hidden;font-size:13px}#nums b{color:#fff;background:#c2281a;border-radius:4px;padding:0 3px}
+.lay{position:relative;overflow:hidden}
+#hl,#code{position:absolute;inset:0;width:100%;height:100%;padding-right:14px;border:0}#hl{overflow:hidden;pointer-events:none}
+#code{background:none;color:transparent;caret-color:var(--ink);resize:none;outline:0;overflow:auto;border-radius:0}
+#keys button{font-family:"JetBrains Mono",monospace;min-width:46px}
+#res{background:var(--paper);border-radius:14px;overflow:hidden;scroll-margin-top:10px}
+#res header{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 16px;background:light-dark(#d5f4f0,#0d3231);font-weight:700}
+#res header button{min-height:44px}
+#out{margin:0;padding:14px 16px;min-height:90px;max-height:420px;overflow:auto;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+#err{background:var(--hot);color:#2b0500;padding:12px 16px;font-weight:700;white-space:pre-wrap;overflow-wrap:anywhere}
+details{background:var(--soft);border-radius:12px;padding:10px 14px}summary{cursor:pointer;font-weight:700;min-height:28px}
+#input{width:100%;height:90px;margin-top:8px;border:0;border-radius:8px;padding:10px;font-size:16px;background:var(--paper);color:var(--ink)}
+label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkbox]{width:24px;height:24px;accent-color:#c2281a}
+.col{display:grid;gap:12px;align-content:start;grid-template-columns:minmax(0,1fr)}
+@media(min-width:960px){#top{grid-template-columns:auto minmax(0,420px);justify-content:space-between;align-items:end}#work{display:grid;gap:18px;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}}
+</style>
+<section class="band"><div class="in">
+  <div id="top"><div><h1>Drift 2</h1><p>Write a chess engine, run it, then play against it.</p></div>
+  <select id="pick" aria-label="Program"></select></div>
+  <div id="work" class="col">
+    <div class="col">
+      <div id="card"><div id="steps" aria-label="Lesson steps"></div><h2 id="ttl"></h2><div id="txt" class="col" style="gap:8px"></div><p class="try" id="tryit"></p></div>
+      <div class="ed"><pre id="nums" aria-hidden="true"></pre><div class="lay"><pre id="hl" aria-hidden="true"></pre><textarea id="code" aria-label="Drift code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea></div></div>
+      <div class="row" id="keys" aria-label="Insert"></div>
+    </div>
+    <div class="col">
+      <div class="go"><button id="run">Run</button><button id="duel">Play against it</button><button id="reset">Reset</button></div>
+      <div id="res"><header><span id="state" role="status">Ready</span><button id="copy">Copy report</button></header><div id="err" role="alert" hidden></div><pre id="out" tabindex="0" aria-label="Output"></pre></div>
+      <details><summary>Settings</summary>
+        <label><input type="checkbox" id="safe" checked> Find mistakes while running (slower)</label>
+        <p>Text for <code>read_line()</code>, if your program reads any:</p>
+        <textarea id="input" aria-label="Input text" spellcheck="false" autocapitalize="off"></textarea>
+      </details>
+    </div>
+  </div>
+</div></section>
+
+<style>
+#boardbox{position:fixed;inset:0;z-index:5;background:var(--bg);overflow:auto;padding:14px 12px}
+#boardbox>div{max-width:min(620px,calc(100dvh - 190px));min-width:min(100%,300px);margin:auto;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#say{font-weight:700;font-size:20px;min-height:30px}
+#frame{position:relative}
+#board{display:grid;grid-template-columns:repeat(8,1fr);border-radius:8px;overflow:hidden;box-shadow:0 0 0 5px var(--ink)}
+#board button{all:unset;box-sizing:border-box;position:relative;aspect-ratio:1;cursor:pointer;background:var(--sqa);touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#board .b{background:var(--sqb)}#board .last{box-shadow:inset 0 0 0 100px #ffb35e99}#board .sel{box-shadow:inset 0 0 0 100px #ff6a55b0}#board .chk{box-shadow:inset 0 0 0 5px #d3261a}
+#board .to::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#04282a88}#board .to.has::after{inset:4%;background:none;border:4px solid #04282a99}
+#board button:focus-visible{outline:3px solid #04282a;outline-offset:-3px}#board svg{position:absolute;inset:5%;width:90%;height:90%;pointer-events:none}
+#ask{position:absolute;inset:0;display:grid;place-items:center;background:#04282a99;border-radius:8px}#ask div{display:flex;gap:8px;background:var(--paper);padding:12px;border-radius:14px}#ask button{width:62px;height:62px;padding:6px;background:#3c8f92}
+.four{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+</style>
+<div id="boardbox" role="dialog" aria-label="Play against your engine" hidden><div>
+  <p id="say" role="status"></p>
+  <div id="frame"><div id="board"></div><div id="ask" hidden><div id="picks"></div></div></div>
+  <div class="four"><button id="bw">New as White</button><button id="bb">New as Black</button><button id="undo">Take back</button><button id="close">Back to the code</button></div>
+  <p id="info"></p>
+</div></div>
+
+<style>
+.guide{background:var(--paper)}#ref{display:grid;gap:24px 32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+#ref pre{margin:8px 0 0;background:light-dark(#e2f8f5,#0d3231);border-radius:10px;padding:12px 14px;overflow-x:auto;font-size:14px;line-height:1.6}
+</style>
+<section class="band guide"><div class="in"><h2>The language in one screen</h2><div id="ref"></div></div></section>
+
+<script src="lesson.js"></script>
+<script src="rules.js"></script>
+<script src="pieces.js"></script>
+<script src="compiler.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const WORDS = new Set('use const enum struct var own shared raw table startup fn if then else each in to upto while return stop skip end and or not yes no parallel search tune follow when is'.split(' '));
+const paint = src => src.replace(/(#[^\n]*)|("[^"\n]*"?|'.')|([A-Za-z_]\w*)|(\b\d\w*)|(->[-+|&^]?)|([^])/g, (m, c, s, w, n, a) =>
+  c ? `<span class="c">${esc(m)}</span>` : s ? `<span class="s">${esc(m)}</span>` : a || WORDS.has(w) ? `<span class="k">${esc(m)}</span>` : n ? `<span class="n">${m}</span>` : esc(m));
+
+const BLANK = 'use "chess.drift"\n\nfn main()\n  var b: Board\n  set_start(b)\n  show(b)\nend\n';
+const PROGRAMS = [
+  ...LESSON.map((s, i) => ({ id: 'lesson' + i, name: `${i + 1}. ${s.title}`, group: 'Lesson: build your first engine', code: s.code, step: i })),
+  { id: 'mine', name: 'My own program', group: 'Yours', code: BLANK },
+  { id: 'ttt', name: 'Solve tic-tac-toe', group: 'Examples', code: DRIFT.lib['tictactoe.drift'] },
+  { id: 'minimax', name: 'Minimax against pruning', group: 'Examples', code: DRIFT.lib['minimax.drift'], args: ['3'] },
+  { id: 'perft', name: 'Test the chess rules (slow)', group: 'Examples', code: DRIFT.lib['perft.drift'] },
+  { id: 'engine', name: 'The full Drift engine', group: 'Examples', code: DRIFT.lib['engine.drift'], args: ['bench'] },
+];
+const KEYS = [['->', ' -> '], ['then', ' then '], ['end', 'end'], ['( )', '()', 1], ['[ ]', '[]', 1], ['" "', '""', 1], [':', ': '], ['tab', '  '], ['==', ' == '], ['->+', ' ->+ '], ['&', ' & '], ['|', ' | '], ['_', '_']];
+const REF = [
+  ['Store and change', '5 -> x\n1 ->+ x        # add 1\n7 -> y: u8     # a small number'],
+  ['Decide', 'if x > 3 and y != 0\n  say("big")\nelse\n  say("small")\nend\nif x == 0 then return'],
+  ['Repeat', 'each i in 0 upto 8     # 0 to 7\n  say(i)\nend\neach s in b.piece[PAWN] # every pawn\n  say(s)\nend'],
+  ['Choose', 'when p\n  is KNIGHT, BISHOP then say(3)\n  is ROOK then say(5)\n  else say(0)\nend'],
+  ['Functions', 'fn double(n: int): int = n * 2\n\nfn clear(var b: Board)  # may change b\n  0 -> b.piece\nend'],
+  ['Boards of bits', 'bit(12) -> one         # just square 12\ncount(one | bit(3))    # 2\nfirst(b.piece[KING])   # its square'],
+];
+
+let cur = PROGRAMS[0], bad = new Set(), worker, busy = false, onDone = null, output = '';
+
+// ---- the compiler and the programs run in a worker
+const WORKER = `
+const FILES = new Map(), B64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)), base = f => f.split('/').pop();
+function setup(d) {
+  for (const f in d.lib) FILES.set(f, d.lib[f]);
+  FILES.set('net.bin', B64(d.net));
+  const stubs = { fs: { existsSync: f => FILES.has(base(f)), readFileSync: f => FILES.get(base(f)) }, path: { basename: f => base(f), dirname: () => '', join: (...a) => base(a[a.length - 1]), resolve: (...a) => a[a.length - 1] }, os: {}, child_process: {} };
+  const get = src => { const module = { exports: {} }; new Function('module', 'require', src)(module, Object.assign(n => stubs[n], { main: null })); return module.exports; };
+  self.D = get(d.driftc); self.W = get(d.wasm);
+}
+let last = '', mod;
+onmessage = e => {
+  const m = e.data;
+  if (m.setup) { setup(m.setup); return; }
+  const key = m.check + m.code; let t = performance.now();
+  try {
+    if (key !== last) { FILES.set('program.drift', m.code); const blobs = []; last = ''; mod = new WebAssembly.Module(W.compile(D.compileFile('program.drift', { web: blobs, check: m.check }), blobs)); last = key; }
+  } catch (x) { postMessage({ error: String(x.message || x), known: x.constructor.name === 'DriftError' }); return; }
+  const built = performance.now() - t; t = performance.now();
+  W.run(mod, { args: m.args || [], input: m.input || '', print: s => postMessage({ print: s }), limit: 300000 });
+  postMessage({ done: true, built, ran: performance.now() - t });
+};`;
+function start() {
+  worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })));
+  worker.onmessage = e => { const m = e.data; if (m.print !== undefined) onDone?.print?.(m.print); else { const f = onDone; onDone = null; busy = false; f?.end(m); } };
+  worker.onerror = e => { const f = onDone; onDone = null; busy = false; f?.end({ error: 'This browser could not start the compiler: ' + (e.message || 'unknown reason') }); };
+  worker.postMessage({ setup: DRIFT });
+}
+const halt = () => { worker.terminate(); start(); busy = false; const f = onDone; onDone = null; f?.end({ stopped: true }); };
+const send = (job, print) => new Promise(end => { busy = true; onDone = { print, end }; worker.postMessage(job); });
+
+// ---- editor
+const code = $('code');
+const sync = () => { $('hl').scrollTop = $('nums').scrollTop = code.scrollTop; $('hl').scrollLeft = code.scrollLeft; };
+function refresh() { $('hl').innerHTML = paint(code.value) + '\n\n'; $('nums').innerHTML = code.value.split('\n').map((_, i) => bad.has(i + 1) ? `<b>${i + 1}</b>` : i + 1).join('\n') + '\n\n'; $('nums').parentElement.style.height = Math.max(200, code.value.split('\n').length * 24 + 40) + 'px'; sync(); }
+const store = (k, v) => { try { v === undefined ? localStorage.removeItem('drift2-' + k) : localStorage.setItem('drift2-' + k, v); } catch {} };
+const recall = k => { try { return localStorage.getItem('drift2-' + k); } catch { return null; } };
+const save = () => { store('at', cur.id); store('code-' + cur.id, code.value === cur.code ? undefined : code.value); };
+function open(p, text) {
+  if (busy) halt();
+  cur = p; code.value = text ?? recall('code-' + p.id) ?? p.code; code.scrollTop = code.scrollLeft = 0; bad.clear(); $('pick').value = p.id;
+  $('card').hidden = p.step === undefined;
+  if (p.step !== undefined) {
+    const s = LESSON[p.step]; $('ttl').textContent = s.title; $('txt').innerHTML = s.text.map(x => `<p>${x}</p>`).join(''); $('tryit').textContent = 'Try this: ' + s.tryit;
+    $('steps').innerHTML = LESSON.map((x, i) => `<button aria-label="Step ${i + 1}: ${esc(x.title)}"${i === p.step ? ' aria-current="step"' : ''}>${i + 1}</button>`).join('');
+  }
+  $('err').hidden = true; $('out').textContent = 'Press Run to see what this program does.'; $('state').textContent = 'Ready'; output = '';
+  duelable(); refresh(); store('at', p.id);
+}
+const duelable = () => { $('duel').disabled = !/bestmove/.test(code.value); };
+function changed() { bad.clear(); refresh(); duelable(); save(); }
+function insert(s, back = 0) {
+  code.focus();
+  if (!document.execCommand('insertText', false, s)) { code.setRangeText(s, code.selectionStart, code.selectionEnd, 'end'); changed(); }
+  if (back) code.selectionStart = code.selectionEnd = code.selectionEnd - back;
+}
+function explain(m) { // compiler messages: mark the lines
+  bad.clear();
+  const text = m.error.split('\n').map(l => l.replace(/^program\.drift:(\d+): /, (_, n) => { bad.add(+n); return `Line ${n}: `; }).replace(/^(\w+\.drift):(\d+): /, 'In $1, line $2: ')).join('\n').replace(/program\.drift, line/g, 'this program, line');
+  $('err').textContent = m.known || /^This browser/.test(text) ? text : `Drift itself failed here. Please report it.\n${text}`; $('err').hidden = false; refresh();
+}
+async function run() {
+  if (busy) { halt(); return; }
+  code.blur(); output = ''; $('out').textContent = ''; $('err').hidden = true; bad.clear(); refresh();
+  $('run').textContent = 'Stop'; $('state').textContent = 'Running';
+  $('res').scrollIntoView({ block: 'nearest' });
+  const m = await send({ code: code.value, check: $('safe').checked, args: cur.args, input: $('input').value }, s => { output += s; $('out').textContent = output; $('out').scrollTop = 1e7; });
+  $('run').textContent = 'Run';
+  if (m.error) { $('state').textContent = 'Not run yet'; $('out').textContent = ''; explain(m); return; }
+  const hurt = /^(.*)Line (\d+): position .*$/m.exec(output); if (hurt && !(+hurt[2] > code.value.split('\n').length)) { bad = new Set([+hurt[2]]); refresh(); }
+  $('state').textContent = m.stopped ? 'Stopped' : `Finished in ${m.ran < 1000 ? Math.max(1, Math.round(m.ran)) + ' ms' : (m.ran / 1000).toFixed(1) + ' s'}`;
+  if (!output) $('out').textContent = m.stopped ? '' : /bestmove/.test(code.value) ? 'It works, but this program waits for a chessboard. Tap "Play against it".' : 'The program finished without printing anything. Use say("...") to print.';
+}
+
+// ---- the board
+const sq = s => 'abcdefgh'[s & 7] + ((s >> 3) + 1), uci = m => sq(m.from) + sq(m.to) + (m.pr || ''), NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+let g, me = true, picked = -1, legal = [], turn = 0, thinking = false, trouble = '';
+function draw() {
+  const order = [...Array(64).keys()].map(i => me ? i ^ 56 : i ^ 7), last = g.moves.at(-1), r = g.result(), chk = g.check() ? g.king(g.turn) : -1, goals = legal.filter(m => m.from === picked).map(m => m.to);
+  $('board').innerHTML = order.map(s => {
+    const p = g.at[s], c = [((s & 7) + (s >> 3)) % 2 ? '' : 'b'];
+    if (last && (last.startsWith(sq(s)) || last.slice(2, 4) === sq(s))) c.push('last'); if (s === picked) c.push('sel'); if (s === chk) c.push('chk'); if (goals.includes(s)) c.push('to', p ? 'has' : '');
+    return `<button data-s="${s}" class="${c.join(' ')}" aria-label="${sq(s)}${p ? `, ${p < 'a' ? 'white' : 'black'} ${NAMES[p.toLowerCase()]}` : ', empty'}">${p ? piece(p) : ''}</button>`;
+  }).join('');
+  $('say').textContent = trouble || (r === 0.5 ? 'Draw' : r !== null ? ((r === 1) === me ? 'Checkmate. You beat your engine!' : 'Checkmate. Your engine wins') : g.turn === me ? (g.check() ? "You're in check" : 'Your move') : 'Your engine is thinking');
+  $('undo').disabled = g.moves.length < (me ? 1 : 2);
+}
+async function reply() {
+  draw(); if (g.turn === me || g.result() !== null) return;
+  const id = ++turn; thinking = true; let text = ''; const from = performance.now();
+  const m = await send({ code: code.value, check: false, input: `position startpos${g.moves.length ? ' moves ' + g.moves.join(' ') : ''}\ngo movetime 1000\n` }, s => { text += s; });
+  if (id !== turn) return;
+  if (m.error) { thinking = false; $('close').onclick(); explain(m); $('res').scrollIntoView({ block: 'nearest' }); return; }
+  await new Promise(ok => setTimeout(ok, Math.max(0, 350 - (performance.now() - from)))); if (id !== turn) return;
+  thinking = false;
+  const best = /bestmove (\S+)/.exec(text)?.[1], mv = g.legal().find(x => uci(x) === best);
+  $('info').textContent = text.trim().split('\n').filter(l => l.startsWith('info')).at(-1)?.slice(0, 160) ?? '';
+  if (!mv) trouble = best ? `Your engine tried an illegal move: ${best}` : 'Your engine gave no bestmove'; else g.play(mv);
+  draw();
+}
+function fresh(side, moves = []) { if (busy) halt(); turn++; thinking = false; trouble = ''; me = side; g = new Game(); for (const u of moves) { const m = g.legal().find(x => uci(x) === u); if (m) g.play(m); } picked = -1; legal = []; $('ask').hidden = true; $('info').textContent = ''; reply(); }
+function go(m) { g.play(m); picked = -1; legal = []; reply(); }
+$('board').onclick = e => {
+  const b = e.target.closest('button'); if (!b || thinking || trouble || g.turn !== me || g.result() !== null) return;
+  const s = +b.dataset.s, to = legal.filter(m => m.from === picked && m.to === s);
+  if (to.length > 1) { $('picks').innerHTML = to.map(m => `<button data-p="${m.pr}" aria-label="${NAMES[m.pr]}">${piece(me ? m.pr.toUpperCase() : m.pr)}</button>`).join(''); $('ask').hidden = false; $('picks').onclick = x => { const q = x.target.closest('button'); if (q) { $('ask').hidden = true; go(to.find(m => m.pr === q.dataset.p)); } }; return; }
+  if (to.length) return go(to[0]);
+  const mine = g.at[s] && (g.at[s] < 'a') === me && s !== picked; legal = mine ? g.legal() : []; picked = mine ? s : -1; draw();
+};
+$('duel').onclick = () => { $('boardbox').hidden = false; document.body.style.overflow = 'hidden'; fresh(true); $('close').focus(); };
+$('close').onclick = () => { turn++; if (busy) halt(); thinking = false; $('boardbox').hidden = true; document.body.style.overflow = ''; $('duel').focus({ preventScroll: true }); };
+$('bw').onclick = () => fresh(true); $('bb').onclick = () => fresh(false);
+$('undo').onclick = () => { const l = [...g.moves]; l.pop(); while (l.length && (l.length % 2 === 0) !== me) l.pop(); fresh(me, l); };
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('boardbox').hidden) $('close').onclick(); });
+
+// ---- wiring
+const groups = [...new Set(PROGRAMS.map(p => p.group))];
+$('pick').innerHTML = groups.map(x => `<optgroup label="${x}">${PROGRAMS.filter(p => p.group === x).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+$('pick').onchange = () => open(PROGRAMS.find(p => p.id === $('pick').value));
+$('steps').onclick = e => { const b = e.target.closest('button'); if (b) { open(PROGRAMS[[...$('steps').children].indexOf(b)]); $('card').scrollIntoView({ block: 'nearest' }); } };
+$('keys').innerHTML = KEYS.map(k => `<button>${esc(k[0])}</button>`).join('');
+[...$('keys').children].forEach((b, i) => { b.onpointerdown = e => { if (e.pointerType === 'mouse') e.preventDefault(); }; b.onclick = () => insert(KEYS[i][1], KEYS[i][2]); });
+$('ref').innerHTML = REF.map(([h, c]) => `<article><h3>${h}</h3><pre>${paint(c)}</pre></article>`).join('');
+$('run').onclick = run;
+$('reset').onclick = () => { store('code-' + cur.id); open(cur, cur.code); };
+$('copy').onclick = async () => {
+  const text = `Drift 2 report\nProgram: ${cur.name}\n\n${code.value}\n--- result: ${$('state').textContent}\n${$('err').hidden ? '' : $('err').textContent + '\n'}${output.slice(-3000)}`;
+  try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch { $('out').textContent = text; $('copy').textContent = 'Shown below'; }
+  setTimeout(() => { $('copy').textContent = 'Copy report'; }, 1600);
+};
+code.oninput = changed; code.onscroll = sync;
+code.onkeydown = e => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!busy) run(); }
+  else if (e.key === 'Enter' && !e.isComposing) {
+    const line = code.value.slice(0, code.selectionStart).split('\n').pop();
+    const pad = /^ */.exec(line)[0] + (/^\s*(if|else|each|while|when|struct|search|follow|startup|moves|play|leaf|none|order|cut|drop|reduce|learn|draw|report)\b/.test(line) && !/\bthen\s+\S/.test(line) || /^\s*is\b(?!.*\bthen\s+\S)/.test(line) || /^\s*fn [^=]*$/.test(line) ? '  ' : '');
+    if (pad) { e.preventDefault(); insert('\n' + pad); }
+  }
+};
+start();
+const boot = d => { const p = PROGRAMS.find(x => x.id === (d?.id ?? recall('at'))) ?? PROGRAMS[0]; open(p, typeof d?.code === 'string' ? d.code : undefined); };
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ id: cur.id, code: code.value }));
+if (hot?.ready) hot.ready(boot); else boot(hot?.data);
+}
+</script>
+</body>
+</html>

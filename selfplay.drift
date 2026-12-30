@@ -1,0 +1,117 @@
+# Plays the engine against itself and prints positions to train a network on.
+#   ./selfplay SEED GAMES > games.txt
+# Each line: board, side to move, score for White, then the game's result for White (2 win, 1 draw, 0 loss)
+use "brain.drift"
+
+struct Sample
+  b: Board
+  score: int
+end
+var game_log: Sample[512]
+var dice: u64
+
+fn roll(n: int): int
+  dice ^ dice >> 12 -> dice
+  dice ^ dice << 25 -> dice
+  dice ^ dice >> 27 -> dice
+  return int((dice * 2685821657736338717 >> 33) % n)
+end
+
+fn step_game(m: int)
+  play[root.turn](root, m)
+  root.key -> game[game_n]
+  1 ->+ game_n
+end
+
+fn checked_now(): bool = in_check[root.turn](root)
+
+fn letter(b: Board, s: int): int
+  LETTERS[b.at[s]] -> c
+  return if b.side[WHITE] & bit(s) then c - 32 else c
+end
+
+fn print_sample(x: Sample, result: int)
+  each i in 0 upto 64
+    i ^ 56 -> s
+    if x.b.at[s] == NONE
+      0 -> run
+      s -> q
+      # count empty squares up to the end of the row
+      while x.b.at[q] == NONE and (q == s or q & 7 != 0)
+        1 ->+ run
+        1 ->+ q
+        if q & 7 == 0 then stop
+      end
+      if s & 7 == 0 or x.b.at[s - (if s & 7 == 0 then 0 else 1)] != NONE then write_char('0' + run)
+    else
+      write_char(letter(x.b, s))
+    end
+  end
+  say(if x.b.turn == WHITE then " w " else " b ", x.score, " ", result)
+end
+
+# Returns 2, 1 or 0 for White, or -1 if the opening was no good
+fn play_game(limit: int): int
+  set_start(root)
+  root.key -> game[0]
+  1 -> game_n
+  0 -> logged
+  each i in 0 upto 7 + roll(3)
+    var l: Moves
+    legal_moves(root, l)
+    if l.n == 0 then return -1
+    step_game(int(l.m[roll(l.n)]))
+  end
+  0 -> sure
+  while game_n < 400
+    var l: Moves
+    legal_moves(root, l)
+    if l.n == 0
+      (if not checked_now() then 1 else if root.turn == WHITE then 0 else 2) -> r
+      flush_game(logged, r)
+      return r
+    end
+    if root.fifty >= 100 or repeated(root, game_n) or count(root.side[WHITE] | root.side[BLACK]) <= 3
+      flush_game(logged, 1)
+      return 1
+    end
+    limit -> node_limit
+    start(30, 1000000000, 1000000000) -> v
+    (if root.turn == WHITE then v else -v) -> w
+    if logged == 0 and abs(v) > 400 then return -1
+    if v > 2000 or v < -2000
+      1 ->+ sure
+    else
+      0 -> sure
+    end
+    if sure >= 4
+      flush_game(logged, if w > 0 then 2 else 0)
+      return if w > 0 then 2 else 0
+    end
+    # Quiet positions only: the network can't see what happens after a capture
+    if abs(v) < 2000 and not checked_now() and not noisy(root, think_move)
+      root -> game_log[logged].b
+      w -> game_log[logged].score
+      1 ->+ logged
+    end
+    step_game(think_move)
+  end
+  flush_game(logged, 1)
+  return 1
+end
+
+fn flush_game(n: int, result: int)
+  each i in 0 upto n
+    print_sample(game_log[i], result)
+  end
+end
+
+fn main()
+  yes -> quiet
+  u64(number(arg(0))) * 0x9E3779B97F4A7C15 + 88172645463325252 -> dice
+  number(arg(1)) -> games
+  0 -> done: i64
+  while done < games
+    if play_game(1500) >= 0 then 1 ->+ done
+  end
+end

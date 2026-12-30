@@ -1,0 +1,49 @@
+# The two hot loops of a neural-network evaluation (NNUE), timed.
+# 768 inputs -> 2 x 1024 hidden -> 1 output, 16-bit integers. The weights here are random.
+const HIDDEN = 1024
+
+var W: i16[768, HIDDEN]
+var OUT: i16[2, HIDDEN]
+
+struct Acc
+  us: i16[HIDDEN]
+  them: i16[HIDDEN]
+end
+
+# A piece moves: add one row, subtract another. One formula becomes one SIMD loop.
+fn move_piece(a: Acc, var next: Acc, from: int, dst: int)
+  a.us + W[dst] - W[from] -> next.us
+  a.them + W[dst ^ 56] - W[from ^ 56] -> next.them
+end
+
+# Squared clipped activation, then a dot product with the output weights
+fn evaluate(a: Acc): int
+  sum(i16(clamp(a.us, 0, 255) * OUT[0]) * clamp(a.us, 0, 255)) -> x
+  sum(i16(clamp(a.them, 0, 255) * OUT[1]) * clamp(a.them, 0, 255)) -> y
+  return x + y
+end
+
+var stack: Acc[64]
+
+fn main()
+  12345 -> r: u32
+  each i in 0 upto 768
+    each j in 0 upto HIDDEN
+      r * 1103515245 + 12345 -> r
+      int(r >> 16 & 63) - 32 -> W[i, j]
+      if i < 2 then int(r >> 20 & 127) - 64 -> OUT[i, j]
+    end
+  end
+  100 -> stack[0].us
+  100 -> stack[0].them
+  0 -> check: i64
+  const N = 4000000
+  clock_ms() -> t0
+  each i in 0 upto N
+    i & 62 -> ply
+    move_piece(stack[ply], stack[ply + 1], i * 7 % 768, i * 13 % 768)
+    evaluate(stack[ply + 1]) ->+ check
+  end
+  clock_ms() - t0 -> ms
+  say("check ", check, "  ", N / ms, " thousand update+evaluate per second")
+end

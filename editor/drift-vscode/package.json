@@ -1,0 +1,8 @@
+{
+  "name": "drift", "displayName": "Drift", "description": "Colours for Drift, the chess engine language", "version": "2.0.0", "publisher": "drift",
+  "engines": { "vscode": "^1.60.0" }, "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [{ "id": "drift", "aliases": ["Drift"], "extensions": [".drift"], "configuration": "./language.json" }],
+    "grammars": [{ "language": "drift", "scopeName": "source.drift", "path": "./syntaxes/drift.json" }]
+  }
+}

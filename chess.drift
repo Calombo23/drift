@@ -1,0 +1,532 @@
+# Chess rules: board, attacks, legal move generation, making moves.
+# Squares are 0 to 63: a1 = 0, h1 = 7, a8 = 56.
+
+enum Piece: PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE
+enum Side: WHITE, BLACK
+enum ALL, CAPTURES, COUNT               # what gen should produce
+enum NORMAL, DOUBLE, EN_PASSANT, CASTLE # move flags; 8 + piece is a promotion
+
+const FILE_A: bits = 0x0101010101010101
+const FILE_H: bits = 0x8080808080808080
+const RANK_1: bits = 0xFF
+const NO_EP = 64
+
+struct Board
+  piece: bits[NONE]      # one board per kind of piece
+  side: bits[Side]
+  key: u64
+  at: Piece[64]
+  ep: u8
+  castle: u8
+  turn: Side
+  fifty: u8
+end
+
+struct Moves
+  n: int
+  m: u16[256]
+end
+
+# ---------------------------------------------------------------- tables
+
+fn step(s: int, dx: int, dy: int): bits
+  (s & 7) + dx -> x
+  (s >> 3) + dy -> y
+  if x < 0 or x > 7 or y < 0 or y > 7 then return 0
+  return bit(y * 8 + x)
+end
+
+fn ray(s: int, dx: int, dy: int, occ: bits): bits
+  0 -> r: bits
+  s -> at
+  while yes
+    step(at, dx, dy) -> next
+    if next == 0 then return r
+    next ->| r
+    if next & occ then return r
+    first(next) -> at
+  end
+  return r
+end
+
+# A ray without its last square: a piece on the edge never blocks anything
+fn inner(s: int, dx: int, dy: int): bits
+  ray(s, dx, dy, 0) -> r
+  each q in r
+    if step(q, dx, dy) == 0 then bit(q) ->^ r
+  end
+  return r
+end
+
+fn rook_slow(s: int, occ: bits): bits = ray(s, 1, 0, occ) | ray(s, -1, 0, occ) | ray(s, 0, 1, occ) | ray(s, 0, -1, occ)
+fn bishop_slow(s: int, occ: bits): bits = ray(s, 1, 1, occ) | ray(s, -1, 1, occ) | ray(s, 1, -1, occ) | ray(s, -1, -1, occ)
+
+fn between(a: int, b: int): bits
+  each dy in -1 to 1
+    each dx in -1 to 1
+      if dx == 0 and dy == 0 then skip
+      ray(a, dx, dy, bit(b)) -> r
+      if r & bit(b) then return r ^ bit(b)
+    end
+  end
+  return 0
+end
+
+fn line(a: int, b: int): bits
+  each dy in -1 to 1
+    each dx in -1 to 1
+      if dx == 0 and dy == 0 then skip
+      if ray(a, dx, dy, 0) & bit(b) then return ray(a, dx, dy, 0) | ray(a, -dx, -dy, 0) | bit(a)
+    end
+  end
+  return 0
+end
+
+table PAWN_AT[c: Side, s: 64]: bits = step(s, -1, 1 - 2 * c) | step(s, 1, 1 - 2 * c)
+table KNIGHT_AT[s: 64]: bits = step(s, 1, 2) | step(s, 2, 1) | step(s, 2, -1) | step(s, 1, -2) |
+  step(s, -1, -2) | step(s, -2, -1) | step(s, -2, 1) | step(s, -1, 2)
+table KING_AT[s: 64]: bits = step(s, 1, 0) | step(s, 1, 1) | step(s, 0, 1) | step(s, -1, 1) |
+  step(s, -1, 0) | step(s, -1, -1) | step(s, 0, -1) | step(s, 1, -1)
+table BETWEEN[a: 64, b: 64]: bits = between(a, b)
+table LINE[a: 64, b: 64]: bits = line(a, b)
+table MAIN[s: 64]: bits = ray(s, 1, 1, 0) | ray(s, -1, -1, 0)
+table ANTI[s: 64]: bits = ray(s, -1, 1, 0) | ray(s, 1, -1, 0)
+table UPDOWN[s: 64]: bits = ray(s, 0, 1, 0) | ray(s, 0, -1, 0)
+table ROOK_MASK[s: 64]: bits = inner(s, 1, 0) | inner(s, -1, 0) | inner(s, 0, 1) | inner(s, 0, -1)
+table BISHOP_MASK[s: 64]: bits = inner(s, 1, 1) | inner(s, -1, 1) | inner(s, 1, -1) | inner(s, -1, -1)
+
+# Castling rights that survive a move touching this square
+table KEEP[s: 64]: u8 = if s == 0 then 13 else if s == 7 then 14 else if s == 4 then 12 else if s == 56 then 7 else if s == 63 then 11 else if s == 60 then 3 else 15
+
+# Sliding attacks: PEXT turns the blockers into a table position
+var SLIDE: bits[107648]
+var ROOK_OFF: u32[64]
+var BISHOP_OFF: u32[64]
+
+startup
+  0 -> off
+  each s in 0 upto 64
+    off -> ROOK_OFF[s]
+    each n in 0 upto 1 << count(ROOK_MASK[s])
+      rook_slow(s, pdep(n, ROOK_MASK[s])) -> SLIDE[off]
+      1 ->+ off
+    end
+    off -> BISHOP_OFF[s]
+    each n in 0 upto 1 << count(BISHOP_MASK[s])
+      bishop_slow(s, pdep(n, BISHOP_MASK[s])) -> SLIDE[off]
+      1 ->+ off
+    end
+  end
+end
+
+fn rook(s: int, occ: bits): bits = SLIDE[ROOK_OFF[s] + pext(occ, ROOK_MASK[s])]
+fn bishop(s: int, occ: bits): bits = SLIDE[BISHOP_OFF[s] + pext(occ, BISHOP_MASK[s])]
+
+# Random keys that identify a position
+var seed: u64 = 1070372
+fn random(): u64
+  seed ^ seed >> 12 -> seed
+  seed ^ seed << 25 -> seed
+  seed ^ seed >> 27 -> seed
+  return seed * 2685821657736338717
+end
+table Z[c: Side, p: NONE, s: 64]: u64 = random()
+table Z_CASTLE[r: 16]: u64 = random()
+table Z_EP[s: 65]: u64 = if s == NO_EP then 0 else random()
+var Z_TURN: u64
+startup
+  random() -> Z_TURN
+end
+
+# ---------------------------------------------------------------- move generation
+
+fn shift[d: int](b: bits): bits = if d > 0 then b << d else b >> -d
+
+fn put[mode: int](var l: Moves, src: int, targets: bits)
+  if mode == COUNT
+    count(targets) ->+ l.n
+  else
+    each dst in targets
+      src | dst << 6 -> l.m[l.n]
+      1 ->+ l.n
+    end
+  end
+end
+
+fn put_pawns[mode: int, d: int, flag: int](var l: Moves, targets: bits)
+  if mode == COUNT
+    count(targets) ->+ l.n
+  else
+    each dst in targets
+      dst - d | dst << 6 | flag << 12 -> l.m[l.n]
+      1 ->+ l.n
+    end
+  end
+end
+
+fn put_promotions[mode: int, d: int](var l: Moves, targets: bits)
+  put_pawns[mode, d, 8 + QUEEN](l, targets)
+  put_pawns[mode, d, 8 + ROOK](l, targets)
+  put_pawns[mode, d, 8 + BISHOP](l, targets)
+  put_pawns[mode, d, 8 + KNIGHT](l, targets)
+end
+
+# Pieces of side `by` that attack square s
+fn attackers[by: Side](b: Board, s: int, occ: bits): bits
+  return (PAWN_AT[1 - by, s] & b.piece[PAWN] | KNIGHT_AT[s] & b.piece[KNIGHT] | KING_AT[s] & b.piece[KING] |
+    bishop(s, occ) & (b.piece[BISHOP] | b.piece[QUEEN]) |
+    rook(s, occ) & (b.piece[ROOK] | b.piece[QUEEN])) & b.side[by]
+end
+
+fn in_check[us: Side](b: Board): bool
+  return attackers[1 - us](b, first(b.piece[KING] & b.side[us]), b.side[WHITE] | b.side[BLACK]) != 0
+end
+
+# All legal moves for `us`. The compiler makes a separate copy for each side and mode.
+fn gen[us: Side, mode: int](b: Board, var l: Moves)
+  const them = 1 - us
+  const up = 8 - 16 * us
+  b.side[us] -> mine
+  b.side[them] -> theirs
+  mine | theirs -> occ
+  first(b.piece[KING] & mine) -> k
+  (b.piece[BISHOP] | b.piece[QUEEN]) & theirs -> diag
+  (b.piece[ROOK] | b.piece[QUEEN]) & theirs -> orth
+  0 -> l.n
+
+  # Squares they attack, looking through our king
+  occ ^ bit(k) -> through
+  b.piece[PAWN] & theirs -> tp
+  shift[-up - 1](tp & ~FILE_A) | shift[-up + 1](tp & ~FILE_H) | KING_AT[first(b.piece[KING] & theirs)] -> danger
+  each s in b.piece[KNIGHT] & theirs
+    KNIGHT_AT[s] ->| danger
+  end
+  each s in diag
+    bishop(s, through) ->| danger
+  end
+  each s in orth
+    rook(s, through) ->| danger
+  end
+
+  if mode == CAPTURES
+    put[mode](l, k, KING_AT[k] & theirs & ~danger)
+  else
+    put[mode](l, k, KING_AT[k] & ~mine & ~danger)
+  end
+
+  (PAWN_AT[us, k] & tp) | (KNIGHT_AT[k] & b.piece[KNIGHT] & theirs) | (bishop(k, occ) & diag) | (rook(k, occ) & orth) -> checkers
+  ~bits(0) -> allowed
+  if checkers
+    if count(checkers) > 1 then return
+    BETWEEN[k, first(checkers)] | checkers -> allowed
+  end
+
+  0 -> pinned: bits
+  each s in bishop(k, theirs) & diag | rook(k, theirs) & orth
+    BETWEEN[k, s] & mine -> block
+    if count(block) == 1 then block ->| pinned
+  end
+
+  allowed & (if mode == CAPTURES then theirs else ~mine) -> target
+  each s in b.piece[KNIGHT] & mine & ~pinned
+    put[mode](l, s, KNIGHT_AT[s] & target)
+  end
+  each s in (b.piece[BISHOP] | b.piece[QUEEN]) & mine
+    bishop(s, occ) & target -> t
+    if pinned & bit(s) then LINE[k, s] ->& t
+    put[mode](l, s, t)
+  end
+  each s in (b.piece[ROOK] | b.piece[QUEEN]) & mine
+    rook(s, occ) & target -> t
+    if pinned & bit(s) then LINE[k, s] ->& t
+    put[mode](l, s, t)
+  end
+
+  # Pawns. A pinned pawn may only move along its pin.
+  const last_rank = if us == WHITE then RANK_1 << 56 else RANK_1
+  const third = if us == WHITE then RANK_1 << 16 else RANK_1 << 40
+  b.piece[PAWN] & mine -> pawns
+  shift[up](pawns & (~pinned | UPDOWN[k])) & ~occ -> one
+  shift[up](one & third) & ~occ & allowed -> two
+  one & allowed -> push
+  shift[up - 1](pawns & ~FILE_A & (~pinned | (if us == WHITE then ANTI[k] else MAIN[k]))) & theirs & allowed -> left
+  shift[up + 1](pawns & ~FILE_H & (~pinned | (if us == WHITE then MAIN[k] else ANTI[k]))) & theirs & allowed -> right
+  put_pawns[mode, up - 1, NORMAL](l, left & ~last_rank)
+  put_pawns[mode, up + 1, NORMAL](l, right & ~last_rank)
+  if mode != CAPTURES
+    put_pawns[mode, up, NORMAL](l, push & ~last_rank)
+    put_pawns[mode, up * 2, DOUBLE](l, two)
+  end
+  if (push | left | right) & last_rank
+    put_promotions[mode, up](l, push & last_rank)
+    put_promotions[mode, up - 1](l, left & last_rank)
+    put_promotions[mode, up + 1](l, right & last_rank)
+  end
+
+  if b.ep != NO_EP
+    int(b.ep) -> dst
+    bit(dst - up) -> victim
+    if checkers & ~victim & (tp | b.piece[KNIGHT]) == 0
+      each s in PAWN_AT[them, dst] & pawns
+        occ ^ bit(s) ^ bit(dst) ^ victim -> after
+        if (bishop(k, after) & diag | rook(k, after) & orth) == 0
+          s | dst << 6 | EN_PASSANT << 12 -> l.m[l.n]
+          1 ->+ l.n
+        end
+      end
+    end
+  end
+
+  if mode != CAPTURES
+    if b.castle & 3 << us * 2 != 0 and checkers == 0
+      const home = us * 56
+      if b.castle & 1 << us * 2 != 0 and (occ | danger) & bits(0x60) << home == 0
+        k | k + 2 << 6 | CASTLE << 12 -> l.m[l.n]
+        1 ->+ l.n
+      end
+      if b.castle & 2 << us * 2 != 0 and (occ & bits(0x0E) << home | danger & bits(0x0C) << home) == 0
+        k | k - 2 << 6 | CASTLE << 12 -> l.m[l.n]
+        1 ->+ l.n
+      end
+    end
+  end
+end
+
+# ---------------------------------------------------------------- making a move
+
+fn play[us: Side](var b: Board, m: int)
+  const them = 1 - us
+  m & 63 -> src
+  m >> 6 & 63 -> dst
+  m >> 12 -> flag
+  b.at[src] -> p
+  b.at[dst] -> taken
+  bit(src) | bit(dst) -> both
+  b.key ^ Z_TURN ^ Z_EP[b.ep] ^ Z_CASTLE[b.castle] ^ Z[us, p, src] ^ Z[us, p, dst] -> key
+
+  if p == PAWN then 255 -> b.fifty
+  1 ->+ b.fifty
+  if taken != NONE
+    bit(dst) ->^ b.side[them]
+    bit(dst) ->^ b.piece[taken]
+    Z[them, taken, dst] ->^ key
+    0 -> b.fifty
+  end
+  both ->^ b.side[us]
+  both ->^ b.piece[p]
+  NONE -> b.at[src]
+  p -> b.at[dst]
+  NO_EP -> b.ep
+  b.castle & KEEP[src] & KEEP[dst] -> b.castle
+  them -> b.turn
+
+  if flag != NORMAL
+    if flag == DOUBLE
+      (src + dst) / 2 -> mid
+      if PAWN_AT[us, mid] & b.piece[PAWN] & b.side[them] then mid -> b.ep
+    else if flag == EN_PASSANT
+      dst - 8 + 16 * us -> v
+      bit(v) ->^ b.side[them]
+      bit(v) ->^ b.piece[PAWN]
+      NONE -> b.at[v]
+      Z[them, PAWN, v] ->^ key
+    else if flag == CASTLE
+      (if dst > src then src + 3 else src - 4) -> r1
+      (src + dst) / 2 -> r2
+      bit(r1) | bit(r2) ->^ b.side[us]
+      bit(r1) | bit(r2) ->^ b.piece[ROOK]
+      NONE -> b.at[r1]
+      ROOK -> b.at[r2]
+      Z[us, ROOK, r1] ^ Z[us, ROOK, r2] ->^ key
+    else
+      Piece(flag - 8) -> np
+      bit(dst) ->^ b.piece[PAWN]
+      bit(dst) ->^ b.piece[np]
+      np -> b.at[dst]
+      Z[us, PAWN, dst] ^ Z[us, np, dst] ->^ key
+    end
+  end
+  key ^ Z_EP[b.ep] ^ Z_CASTLE[b.castle] -> b.key
+end
+
+# ---------------------------------------------------------------- exchanges
+
+table WORTH_OF[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
+
+# Does move m win at least `goal`, if both sides keep taking back on that square with their cheapest piece?
+fn wins(b: Board, m: int, goal: int): bool
+  if m >> 12 != NORMAL and m >> 12 != DOUBLE then return goal <= 0
+  m & 63 -> src
+  m >> 6 & 63 -> dst
+  WORTH_OF[b.at[dst]] - goal -> gain
+  if gain < 0 then return no
+  WORTH_OF[b.at[src]] - gain -> gain
+  if gain <= 0 then return yes
+  (b.side[WHITE] | b.side[BLACK]) ^ bit(src) ^ bit(dst) -> occ
+  (if b.side[WHITE] & bit(src) then WHITE else BLACK) -> side
+  b.piece[BISHOP] | b.piece[QUEEN] -> diag
+  b.piece[ROOK] | b.piece[QUEEN] -> orth
+  attackers[WHITE](b, dst, occ) | attackers[BLACK](b, dst, occ) -> all
+  1 -> good
+  while yes
+    Side(1 - side) -> side
+    all & occ -> all
+    all & b.side[side] -> mine
+    if mine == 0 then stop
+    1 - good -> good
+    PAWN -> p
+    while mine & b.piece[p] == 0
+      Piece(p + 1) -> p
+    end
+    # The king may only take if nothing takes back
+    if p == KING
+      if all & b.side[Side(1 - side)] then 1 - good -> good
+      stop
+    end
+    WORTH_OF[p] - gain -> gain
+    if gain < good then stop
+    first(mine & b.piece[p]) -> from
+    bit(from) ->^ occ
+    if p == PAWN or p == BISHOP or p == QUEEN then bishop(dst, occ) & diag ->| all
+    if p == ROOK or p == QUEEN then rook(dst, occ) & orth ->| all
+  end
+  return good == 1
+end
+
+# ---------------------------------------------------------------- text
+
+fn piece_of(c: int): Piece
+  when c
+    is 'p' then return PAWN
+    is 'n' then return KNIGHT
+    is 'b' then return BISHOP
+    is 'r' then return ROOK
+    is 'q' then return QUEEN
+    is 'k' then return KING
+    else return NONE
+  end
+end
+
+# Reads a FEN position whose first field is word `at` of the line
+fn set_fen(var b: Board, fen: text, at: int)
+  0 -> b.piece
+  0 -> b.side
+  NONE -> b.at
+  0 -> b.key
+  0 -> b.castle
+  NO_EP -> b.ep
+  word(fen, at) -> w
+  56 -> s
+  0 -> i
+  while char(w, i) != 0
+    char(w, i) -> c
+    if c == '/'
+      16 ->- s
+    else if c <= '8'
+      c - '0' ->+ s
+    else
+      (if c < 'a' then WHITE else BLACK) -> side
+      piece_of(c | 32) -> p
+      if p != NONE and s >= 0 and s < 64
+        bit(s) ->| b.piece[p]
+        bit(s) ->| b.side[side]
+        p -> b.at[s]
+        Z[side, p, s] ->^ b.key
+      end
+      1 ->+ s
+    end
+    1 ->+ i
+  end
+  (if word(fen, at + 1) == "b" then BLACK else WHITE) -> b.turn
+  if b.turn == BLACK then Z_TURN ->^ b.key
+  word(fen, at + 2) -> cr
+  0 -> i
+  while char(cr, i) != 0
+    char(cr, i) -> c
+    if c == 'K' then 1 ->| b.castle
+    if c == 'Q' then 2 ->| b.castle
+    if c == 'k' then 4 ->| b.castle
+    if c == 'q' then 8 ->| b.castle
+    1 ->+ i
+  end
+  word(fen, at + 3) -> e
+  if char(e, 0) >= 'a' and char(e, 0) <= 'h'
+    char(e, 0) - 'a' + (char(e, 1) - '1') * 8 -> q
+    if PAWN_AT[1 - b.turn, q] & b.piece[PAWN] & b.side[b.turn] then q -> b.ep
+  end
+  number(word(fen, at + 4)) -> b.fifty
+  Z_EP[b.ep] ^ Z_CASTLE[b.castle] ->^ b.key
+end
+
+fn set_start(var b: Board)
+  set_fen(b, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0)
+end
+
+fn write_move(m: int)
+  write_char('a' + (m & 7))
+  write_char('1' + (m >> 3 & 7))
+  write_char('a' + (m >> 6 & 7))
+  write_char('1' + (m >> 9 & 7))
+  m >> 12 -> flag
+  if flag == 8 + QUEEN then write("q")
+  if flag == 8 + ROOK then write("r")
+  if flag == 8 + BISHOP then write("b")
+  if flag == 8 + KNIGHT then write("n")
+end
+
+# ---------------------------------------------------------------- helpers
+
+fn legal_moves(b: Board, var l: Moves)
+  gen[b.turn, ALL](b, l)
+end
+
+table LETTERS[p: Piece]: int = ['p', 'n', 'b', 'r', 'q', 'k', '.']
+
+# Prints the board, White at the bottom
+fn show(b: Board)
+  each r in 0 upto 8
+    write(8 - r, " ")
+    each f in 0 upto 8
+      (7 - r) * 8 + f -> s
+      LETTERS[b.at[s]] -> c
+      write(" ")
+      write_char(if b.side[WHITE] & bit(s) then c - 32 else c)
+    end
+    say("")
+  end
+  say("   a b c d e f g h")
+end
+
+# Plays a move written like e2e4 or e7e8q. Says no if it isn't legal.
+fn play_text(var b: Board, w: text): bool
+  if char(w, 0) == 0 then return no
+  char(w, 0) - 'a' + (char(w, 1) - '1') * 8 -> src
+  char(w, 2) - 'a' + (char(w, 3) - '1') * 8 -> dst
+  piece_of(char(w, 4)) -> promo
+  var l: Moves
+  legal_moves(b, l)
+  each i in 0 upto l.n
+    int(l.m[i]) -> m
+    if m & 63 == src and m >> 6 & 63 == dst and (m >> 12 < 8 or m >> 12 == 8 + promo)
+      play[b.turn](b, m)
+      return yes
+    end
+  end
+  return no
+end
+
+# Sets up the board from a line that a chess app sends: "position startpos moves e2e4 ..."
+fn set_position(var b: Board, l: text)
+  2 -> i
+  if word(l, 1) == "fen"
+    set_fen(b, l, 2)
+    8 -> i
+  else
+    set_start(b)
+  end
+  if word(l, i) != "moves" then return
+  1 ->+ i
+  while play_text(b, word(l, i))
+    1 ->+ i
+  end
+end

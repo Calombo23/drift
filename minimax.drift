@@ -1,0 +1,115 @@
+# Minimax and pruning on chess, side by side.
+#   minimax            compares the methods on five positions
+#   minimax 5          the same, 5 moves deep
+use "chess.drift"
+const MATE = 31000
+
+table WORTH[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
+
+# Material only, from the point of view of the side to move
+fn material[us: Side](b: Board): int
+  0 -> v
+  each p in PAWN upto KING
+    (count(b.piece[p] & b.side[us]) - count(b.piece[p] & b.side[1 - us])) * WORTH[p] ->+ v
+  end
+  return v
+end
+
+fn capture_value(b: Board, m: int): int
+  b.at[m >> 6 & 63] -> taken
+  if taken != NONE then return 10000 + WORTH[taken] * 10 - WORTH[b.at[m & 63]]
+  return if m >> 12 >= 8 then 9000 else 0
+end
+
+# ---- Exact: every method gives the same score, pruning only skips work
+search exact(b: Board)
+  moves l: Moves
+    gen[us, ALL](b, l)
+  end
+  play m
+    play[us](b, m)
+  end
+  none                                   # no legal moves: mate or stalemate
+    return if in_check[us](b) then ply - MATE else 0
+  end
+  leaf
+    return material[us](b)
+  end
+  order m                                # best guesses first: more pruning, same score
+    return capture_value(b, m)
+  end
+end
+
+# ---- Selective: also skips branches that look hopeless, as top engines do.
+# Much faster, but it can miss things.
+search selective(b: Board)
+  moves l: Moves
+    gen[us, ALL](b, l)
+  end
+  play m
+    play[us](b, m)
+  end
+  none
+    return if in_check[us](b) then ply - MATE else 0
+  end
+  leaf
+    return material[us](b)
+  end
+  order m
+    return capture_value(b, m)
+  end
+  cut                                    # so far ahead that this branch is settled
+    if ply > 0 and depth > 0 and depth <= 3 and not in_check[us](b)
+      material[us](b) -> v
+      if v - 120 * depth >= beta then return v
+    end
+  end
+  drop m                                 # late quiet moves near the leaves
+    return depth <= 2 and nth > 12 and best > 1000 - MATE and capture_value(b, m) == 0 and not in_check[us](b)
+  end
+  reduce m                               # look at other late quiet moves less deeply
+    return if depth >= 3 and nth > 4 and capture_value(b, m) == 0 then 1 else 0
+  end
+end
+
+fn show_line(what: text, v: int, m: int, nodes: u64, base: u64)
+  write("  ", what, " score ", v, "  move ")
+  write_move(m)
+  write("  positions ", nodes)
+  if nodes < base then write("   times fewer: ", base / nodes)
+  say("")
+end
+
+var wrong: int
+
+fn compare[us: Side](b: Board, depth: int)
+  exact[us, MINIMAX](b, depth) -> v
+  exact_nodes -> base
+  show_line("minimax   ", v, exact_move, base, base)
+  exact[us, ALPHABETA](b, depth) -> w
+  show_line("alpha-beta", w, exact_move, exact_nodes, base)
+  if w != v then 1 ->+ wrong
+  exact[us, PVS](b, depth) -> w
+  show_line("pvs       ", w, exact_move, exact_nodes, base)
+  if w != v then 1 ->+ wrong
+  selective[us, PVS](b, depth) -> w
+  show_line("selective ", w, selective_move, selective_nodes, base)
+end
+
+fn test(fen: text, depth: int)
+  var b: Board
+  set_fen(b, fen, 0)
+  say(fen)
+  compare[b.turn](b, depth)
+end
+
+fn main()
+  int(number(arg(0))) -> depth
+  if depth < 1 then 4 -> depth
+  test("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", depth)
+  test("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", depth)
+  test("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 0 1", depth)
+  test("2r3k1/1q3ppp/p2bpn2/1p6/3P4/P1NB4/1P2QPPP/3R2K1 b - - 0 1", depth)
+  test("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", depth)
+  say(if wrong == 0 then "Alpha-beta and pvs matched minimax every time" else "MISMATCH")
+end

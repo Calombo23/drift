@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Play Drift chess</title>
+<meta name="claude:search" content="Play chess against the Drift engine in the browser. Tap a piece, tap where it goes, and choose from five levels, either colour, hints and take-backs. A teal board with drawn pieces and a move list. Also: chess game, chess computer, play against AI.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#19bdb6,#05302f);--ink:light-dark(#04282a,#dcf7f3);--soft:light-dark(#8ae3dc,#0c4644);--paper:light-dark(#fff,#0a2021);--hot:#ff6a55;--sqa:light-dark(#f1fbf9,#b9dcd8);--sqb:light-dark(#3c8f92,#2c7376)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 17px/1.45 "Familjen Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,p{margin:0}h1{font-size:32px;line-height:1.05}
+button,select{font:700 16px/1.1 "Familjen Grotesk",system-ui,sans-serif;color:var(--ink);background:var(--soft);border:0;border-radius:10px;min-height:46px;padding:0 14px;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+main{max-width:1040px;margin:auto;padding:14px 12px 28px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#say{font-weight:700;font-size:19px;min-height:28px}
+#frame{position:relative;width:100%;max-width:min(100%,calc(100dvh - 190px));min-width:min(100%,300px);margin:auto}
+#board{display:grid;grid-template-columns:repeat(8,1fr);border-radius:8px;overflow:hidden;box-shadow:0 0 0 5px var(--ink)}
+#board button{all:unset;box-sizing:border-box;position:relative;aspect-ratio:1;cursor:pointer;background:var(--sqa);touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#board .b{background:var(--sqb)}
+#board .last{box-shadow:inset 0 0 0 100px #ffb35e99}
+#board .sel{box-shadow:inset 0 0 0 100px #ff6a55b0}
+#board .chk{box-shadow:inset 0 0 0 5px #d3261a}
+#board .to::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#04282a88}
+#board .to.has::after{inset:4%;background:none;border:4px solid #04282a99}
+#board .hint{box-shadow:inset 0 0 0 5px #ff6a55}
+#board button:focus-visible{outline:3px solid #04282a;outline-offset:-3px}
+#board svg{position:absolute;inset:5%;width:90%;height:90%;pointer-events:none}
+#board i{position:absolute;font:700 11px/1 "Familjen Grotesk",sans-serif;color:#04282acc;pointer-events:none}
+#board i.f{right:3px;bottom:3px}#board i.r{left:3px;top:3px}
+#ask{position:absolute;inset:0;display:grid;place-items:center;background:#04282a99;border-radius:8px}#ask[hidden]{display:none}
+#ask div{display:flex;gap:8px;background:var(--paper);padding:12px;border-radius:14px}
+#ask button{width:66px;height:66px;padding:6px;background:#3c8f92}
+.row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:8px}
+#moves{background:var(--paper);border-radius:12px;padding:12px 14px;min-height:52px;max-height:190px;overflow:auto;overflow-wrap:anywhere;line-height:1.7}
+#info{font-size:15px}
+aside{display:grid;gap:10px;align-content:start}
+@media(min-width:820px){main{grid-template-columns:minmax(0,1fr) 300px}header{grid-column:1/-1}#frame{max-width:min(100%,calc(100dvh - 110px))}#moves{max-height:300px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Play Drift</h1><p id="say" role="status">Setting up</p></header>
+<div id="frame"><div id="board"></div><div id="ask" hidden><div id="picks"></div></div></div>
+<aside>
+  <div class="row"><button id="undo">Take back</button><button id="hint">Hint</button><button id="flip">Flip</button></div>
+  <div class="two"><select id="level" aria-label="Level"></select><button id="copy">Copy game</button></div>
+  <div class="two" style="grid-template-columns:repeat(2,minmax(0,1fr))"><button id="white">New as White</button><button id="black">New as Black</button></div>
+  <p id="info"></p>
+  <div id="moves" aria-label="Moves played"></div>
+</aside>
+</main>
+<script src="rules.js"></script>
+<script src="run.js"></script>
+<script src="engine.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const LEVELS = [
+  ['Beginner', 'depth 1', .4, 'Looks one move ahead and often plays a random move on purpose.'],
+  ['Easy', 'depth 2', .2, 'Looks two moves ahead and sometimes plays a random move on purpose.'],
+  ['Medium', 'depth 4', .05, 'Looks a few moves ahead and rarely plays a random move.'],
+  ['Hard', 'depth 8', 0, 'No mistakes on purpose.'],
+  ['Full strength', 'movetime 1500', 0, 'Thinks for a second and a half with everything it has. Expect to lose.'],
+];
+const SHAPE = {
+  p: '<circle cx="22.5" cy="13.5" r="6"/><path d="M16.500 19.500h12l-2.500 3.500 4.500 12h-16l4.500-12z"/>',
+  r: '<path d="M11.500 8h5.500v4h3V8h5v4h3V8h5.500v9l-4.500 3.500V31l3 4h-19l3-4V20.500L11.500 17z"/>',
+  n: '<path d="M14 35c0-8 6.500-10 7-16.500l-6.500 4.500-4.500-1-1.500-4.500 8.500-8.500 1-4.500 4.500 3c9.500 1.500 14 11 11.500 27.500z"/><circle cx="19" cy="13.500" r="1.400" class="d"/>',
+  b: '<circle cx="22.500" cy="7" r="2.800"/><path d="M22.500 10c6.500 4 8.500 9.500 6 14.500L26.500 27l3 8h-14l3-8-2-2.500c-2.500-5-.5-10.500 6-14.500z"/><path d="M25 15.500l-4.500 6" class="l"/>',
+  q: '<path d="M9 12.500l6.500 8L17 9l5.500 10.500L28 9l1.500 11.500 6.500-8L32.500 31l1 4h-22l1-4z"/><circle cx="8.800" cy="11" r="2.300"/><circle cx="17" cy="7.500" r="2.300"/><circle cx="28" cy="7.500" r="2.300"/><circle cx="36.200" cy="11" r="2.300"/>',
+  k: '<path d="M21 3.500h3v3h3v3h-3v4h-3v-4h-3v-3h3z"/><path d="M22.500 16c3-5.500 13-3.500 11.500 4.500-.8 4-4 6.500-4.500 10l1.500 4.500H14l1.500-4.500c-.5-3.500-3.700-6-4.500-10C9.500 12.500 19.500 10.500 22.500 16z"/>',
+};
+const piece = p => { const w = p < 'a', f = w ? '#ffffff' : '#0b2527', s = w ? '#0b2527' : '#e6fbf8'; return `<svg viewBox="0 0 45 45" aria-hidden="true"><g fill="${f}" stroke="${s}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">${SHAPE[p.toLowerCase()].replace('class="d"', `fill="${s}" stroke="none"`).replace('class="l"', 'fill="none"')}<path d="M10.500 35h24v5h-24z"/></g></svg>`; };
+const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const sq = s => 'abcdefgh'[s & 7] + ((s >> 3) + 1), uci = m => sq(m.from) + sq(m.to) + (m.pr || '');
+
+let g = new Game(), me = true, flipped = false, level = 1, sans = [], picked = -1, legal = [], hint = null, busy = false, turnId = 0, broken = '';
+
+// ---- the engine, in a worker so that the page stays smooth
+let worker, waiting = null;
+function startWorker() {
+  const code = `${runEngine}
+let mod; onmessage = async e => { try {
+  if (e.data.bytes) { mod = await WebAssembly.compile(e.data.bytes); postMessage({ ready: true }); return; }
+  let best = '', score = null;
+  await runEngine(mod, e.data.text, l => { const s = / score (cp|mate) (-?\\d+)/.exec(l); if (s) score = [s[1], +s[2]]; if (l.startsWith('bestmove')) best = l.split(' ')[1]; });
+  postMessage({ id: e.data.id, best, score });
+} catch (x) { postMessage({ id: e.data.id, error: String(x) }); } };`;
+  worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+  worker.onmessage = e => { const d = e.data; if (d.ready) { waiting?.(d); return; } if (d.error && !d.id) broken = d.error; waiting?.(d); };
+  worker.onerror = e => { broken = e.message || 'the engine could not start'; waiting?.({ error: broken }); };
+  const raw = atob(ENGINE_WASM), bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const p = new Promise(ok => { waiting = ok; });
+  worker.postMessage({ bytes });
+  return p;
+}
+let queue = Promise.resolve();
+function think(go) {
+  const text = `position startpos${g.moves.length ? ' moves ' + g.moves.join(' ') : ''}\ngo ${go}\n`;
+  return queue = queue.then(() => new Promise(ok => { waiting = ok; worker.postMessage({ id: 1, text }); }));
+}
+
+// ---- drawing
+function draw() {
+  const last = g.moves.at(-1), order = [...Array(64).keys()].map(i => flipped ? (i ^ 7) : (i ^ 56)), over = g.result() !== null;
+  const checked = g.check() ? g.king(g.turn) : -1, goals = legal.filter(m => m.from === picked).map(m => m.to);
+  $('board').innerHTML = order.map((s, i) => {
+    const p = g.at[s], c = [((s & 7) + (s >> 3)) % 2 ? '' : 'b'];
+    if (last && (last.startsWith(sq(s)) || last.slice(2, 4) === sq(s))) c.push('last');
+    if (s === picked) c.push('sel'); if (s === checked) c.push('chk');
+    if (goals.includes(s)) c.push('to', p ? 'has' : ''); if (hint && (s === hint.from || s === hint.to)) c.push('hint');
+    const label = `${sq(s)}${p ? `, ${p < 'a' ? 'white' : 'black'} ${NAMES[p.toLowerCase()]}` : ', empty'}${goals.includes(s) ? ', can move here' : ''}`;
+    return `<button data-s="${s}" class="${c.join(' ')}" aria-label="${label}">${i >= 56 ? `<i class="f">${sq(s)[0]}</i>` : ''}${i % 8 === 0 ? `<i class="r">${sq(s)[1]}</i>` : ''}${p ? piece(p) : ''}</button>`;
+  }).join('');
+  $('moves').textContent = sans.length ? sans.map((x, i) => (i % 2 ? '' : `${i / 2 + 1}. `) + x).join(' ') : 'Your moves will appear here.';
+  $('moves').scrollTop = 1e6;
+  $('undo').disabled = !g.moves.some((_, i) => (i % 2 === 0) === me);
+  $('hint').disabled = busy || over || g.turn !== me || !!broken;
+  $('info').textContent = LEVELS[level][3];
+  $('say').textContent = broken ? "The engine can't start in this browser" : status(over);
+}
+function status(over) {
+  if (over) {
+    const r = g.result();
+    if (r === 0.5) return !g.legal().length ? 'Draw by stalemate' : g.times >= 3 ? 'Draw by repetition' : g.half >= 100 ? 'Draw: 50 moves without progress' : 'Draw: not enough pieces to win';
+    return (r === 1) === me ? 'Checkmate. You win!' : 'Checkmate. Drift wins';
+  }
+  if (g.turn !== me) return 'Drift is thinking';
+  return g.check() ? "You're in check" : 'Your move';
+}
+function san(m) { // before the move is played
+  const p = g.at[m.from].toUpperCase(), take = g.at[m.to] || m.ep;
+  let t;
+  if (m.rook) t = m.to > m.from ? 'O-O' : 'O-O-O';
+  else if (p === 'P') t = (take ? 'abcdefgh'[m.from & 7] + 'x' : '') + sq(m.to) + (m.pr ? '=' + m.pr.toUpperCase() : '');
+  else {
+    const same = g.legal().filter(x => x.to === m.to && x.from !== m.from && g.at[x.from].toUpperCase() === p);
+    const f = same.length ? same.every(x => (x.from & 7) !== (m.from & 7)) ? sq(m.from)[0] : same.every(x => x.from >> 3 !== m.from >> 3) ? sq(m.from)[1] : sq(m.from) : '';
+    t = p + f + (take ? 'x' : '') + sq(m.to);
+  }
+  return t;
+}
+function play(m) { const t = san(m); g.play(m); sans.push(t + (g.check() ? g.legal().length ? '+' : '#' : '')); picked = -1; legal = []; hint = null; save(); }
+function save() { try { localStorage.setItem('drift-chess', JSON.stringify(state())); } catch {} }
+const state = () => ({ moves: g.moves, me, level, flipped });
+function restore(list) { g = new Game(); sans = []; for (const u of list) { const m = g.legal().find(x => uci(x) === u); if (!m) break; play(m); } }
+
+// ---- playing
+async function reply() {
+  if (broken || g.turn === me || g.result() !== null) { draw(); return; }
+  const id = ++turnId, [, go, slip] = LEVELS[level];
+  busy = true; draw();
+  const pause = new Promise(ok => setTimeout(ok, 450));
+  const all = g.legal();
+  let m;
+  if (Math.random() < slip) m = all[Math.floor(Math.random() * all.length)];
+  else {
+    const r = await think(go);
+    if (id !== turnId) return;
+    if (r.error) { broken = r.error; busy = false; draw(); return; }
+    m = all.find(x => uci(x) === r.best) ?? all[0];
+  }
+  await pause;
+  if (id !== turnId) return;
+  busy = false; play(m); draw();
+}
+function tap(s) {
+  if (g.turn !== me || g.result() !== null || broken || busy) return;
+  const to = legal.filter(m => m.from === picked && m.to === s);
+  if (to.length > 1) return choose(to);
+  if (to.length) { play(to[0]); draw(); reply(); return; }
+  const mine = g.at[s] && (g.at[s] < 'a') === me;
+  legal = mine && s !== picked ? g.legal() : [];
+  picked = mine && s !== picked ? s : -1;
+  draw();
+}
+function choose(options) {
+  $('picks').innerHTML = options.map(m => `<button data-p="${m.pr}" aria-label="${NAMES[m.pr]}">${piece(me ? m.pr.toUpperCase() : m.pr)}</button>`).join('');
+  $('ask').hidden = false; $('picks').firstElementChild.focus();
+  $('picks').onclick = e => { const b = e.target.closest('button'); if (!b) return; $('ask').hidden = true; play(options.find(m => m.pr === b.dataset.p)); draw(); reply(); };
+}
+function fresh(side) { turnId++; busy = false; g = new Game(); sans = []; me = side; flipped = !side; picked = -1; legal = []; hint = null; $('ask').hidden = true; save(); draw(); reply(); }
+
+$('board').onclick = e => { const b = e.target.closest('button'); if (b) { const s = +b.dataset.s; tap(s); $('board').querySelector(`[data-s="${s}"]`)?.focus({ preventScroll: true }); } };
+$('ask').onclick = e => { if (e.target === $('ask')) { $('ask').hidden = true; picked = -1; draw(); } };
+$('undo').onclick = () => { // back to the player's previous turn
+  turnId++; busy = false; const l = [...g.moves]; l.pop(); while (l.length && (l.length % 2 === 0) !== me) l.pop();
+  $('ask').hidden = true; restore(l); picked = -1; hint = null; save(); draw(); reply();
+};
+$('hint').onclick = async () => {
+  const id = ++turnId; busy = true; draw(); $('say').textContent = 'Looking for a good move';
+  const r = await think('movetime 700'); if (id !== turnId) return;
+  busy = false; if (r.error) broken = r.error; else { hint = g.legal().find(x => uci(x) === r.best) ?? null; picked = -1; legal = []; }
+  draw(); if (hint) $('say').textContent = `Try ${san(hint)}`;
+};
+$('flip').onclick = () => { flipped = !flipped; save(); draw(); };
+$('white').onclick = () => fresh(true);
+$('black').onclick = () => fresh(false);
+$('level').innerHTML = LEVELS.map((l, i) => `<option value="${i}">${l[0]}</option>`).join('');
+$('level').onchange = () => { level = +$('level').value; save(); draw(); if (busy && g.turn !== me) { turnId++; reply(); } };
+$('copy').onclick = async () => {
+  const r = g.result(), end = r === null ? '*' : r === 1 ? '1-0' : r === 0 ? '0-1' : '1/2-1/2', names = me ? ['Me', `Drift (${LEVELS[level][0]})`] : [`Drift (${LEVELS[level][0]})`, 'Me'];
+  const pgn = `[White "${names[0]}"]\n[Black "${names[1]}"]\n[Result "${end}"]\n\n${sans.map((x, i) => (i % 2 ? '' : `${i / 2 + 1}. `) + x).join(' ')} ${end}`;
+  try { await navigator.clipboard.writeText(pgn); $('copy').textContent = 'Copied'; } catch { $('moves').textContent = pgn; $('copy').textContent = 'Shown below'; }
+  setTimeout(() => { $('copy').textContent = 'Copy game'; }, 1800);
+};
+
+let old = null;
+try { old = JSON.parse(localStorage.getItem('drift-chess')); } catch {}
+const boot = async d => {
+  const s = Array.isArray(d?.moves) ? d : old;
+  if (Array.isArray(s?.moves)) { me = s.me !== false; level = LEVELS[s.level] ? s.level : 1; flipped = !!s.flipped; restore(s.moves); }
+  $('level').value = level; draw(); $('say').textContent = 'Starting the engine';
+  try { const r = await startWorker(); if (r.error) broken = r.error; } catch (x) { broken = String(x); }
+  draw(); reply();
+};
+const hot = window.claude?.hot;
+hot?.snapshot?.(state);
+if (hot?.ready) hot.ready(boot); else boot(hot?.data);
+}
+</script>
+</body>
+</html>

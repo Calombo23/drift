@@ -1,0 +1,1431 @@
+#!/usr/bin/env node
+/* driftc: compiler for Drift 2, a language for chess engines.
+   source -> lex -> parse -> check + specialise -> C -> gcc/clang -> native program
+
+   node driftc.js build engine.drift -o engine      optimised for this processor
+   node driftc.js build engine.drift --pgo bench    also trains on "engine bench"
+   node driftc.js build engine.drift --check        bounds checks, for debugging
+   node driftc.js run perft.drift 5                 build and run
+   node driftc.js c perft.drift                     print the generated C          */
+'use strict';
+const fs = require('fs'), path = require('path'), os = require('os');
+const { spawnSync } = require('child_process');
+
+class DriftError extends Error {}
+let FILE = '';
+const ERRORS = [], TUNES = [], USES = new Map(); // USES: which files each file can see
+// Remember a mistake and carry on, so one run shows them all
+const note = e => { if (!(e instanceof DriftError)) throw e; if (!ERRORS.includes(e.message)) ERRORS.push(e.message); if (ERRORS.length >= 20) stopIfWrong(); };
+const stopIfWrong = () => { if (ERRORS.length) { const m = ERRORS.splice(0); throw new DriftError(m.join('\n') + (m.length > 1 ? `\n${m.length} mistakes` : '')); } };
+const fail = (msg, line) => { throw new DriftError(`${line?.file ?? FILE}:${line?.n ?? line ?? '?'}: ${msg}`); };
+
+// ------------------------------------------------------------ lexer
+const KW = new Set('use const enum struct var own shared table startup fn if then else each in to upto while return stop skip end and or not yes no parallel search tune follow when is raw'.split(' '));
+const OPS = ['->+', '->-', '->|', '->&', '->^', '->', '<<', '>>', '==', '!=', '<=', '>=', ...'+-*/%&|^~<>()[],.:='];
+const JOIN = new Set(['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', ',', '==', '!=', '<', '>', '<=', '>=', 'and', 'or', '=', '(', '[']);
+function lex(src, file, full) {
+  const T = [];
+  let i = 0, n = 1, depth = 0;
+  let bol = 0;
+  const push = (t, v) => T.push({ t, v, line: { file, n }, at: i, full, left: i === bol });
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '\n') {
+      const last = T[T.length - 1];
+      if (!depth && last && last.t !== 'nl' && !(JOIN.has(last.v) && last.t !== 'str')) push('nl');
+      n++; i++; bol = i; continue;
+    }
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '#') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    let m = /^(0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*)/.exec(src.slice(i, i + 90));
+    if (m) { push('num', BigInt(m[0].replace(/_/g, ''))); i += m[0].length; continue; }
+    m = /^[A-Za-z_]\w*/.exec(src.slice(i, i + 200));
+    if (m) { push(KW.has(m[0]) ? 'kw' : 'name', m[0]); i += m[0].length; continue; }
+    if (c === "'") {
+      if (src[i + 2] !== "'") fail("A character looks like 'a'", { file, n });
+      push('num', BigInt(src.charCodeAt(i + 1))); i += 3; continue;
+    }
+    if (c === '"') {
+      const j = src.indexOf('"', i + 1);
+      if (j < 0 || src.slice(i, j).includes('\n')) fail('This text is missing its closing "', { file, n });
+      push('str', src.slice(i + 1, j)); i = j + 1; continue;
+    }
+    const op = OPS.find(o => src.startsWith(o, i));
+    if (!op) fail(`Unknown symbol ${c}`, { file, n });
+    if (op === '(' || op === '[') depth++;
+    if (op === ')' || op === ']') depth--;
+    push('op', op); i += op.length;
+  }
+  push('nl'); push('eof');
+  return T;
+}
+
+// ------------------------------------------------------------ parser
+function parse(T) {
+  let p = 0;
+  const peek = (n = 0) => T[Math.min(p + n, T.length - 1)];
+  const is = (v, n = 0) => (peek(n).t === 'op' || peek(n).t === 'kw') && peek(n).v === v;
+  const take = v => is(v) ? T[p++] : null;
+  const show = k => k.t === 'nl' ? 'the end of the line' : k.t === 'eof' ? 'the end of the file' : `"${k.v}"`;
+  const need = (v, why) => take(v) || fail(`Expected "${v}" ${why}, found ${show(peek())}`, peek().line);
+  const name = why => peek().t === 'name' ? T[p++].v : fail(`Expected a name ${why}, found ${show(peek())}`, peek().line);
+  const lines = () => { while (peek().t === 'nl') p++; };
+  const eol = () => peek().t === 'nl' ? p++ : peek().t === 'eof' || fail(`Didn't expect ${show(peek())} here`, peek().line);
+  const list = (close, item) => { const r = []; while (!is(close)) { r.push(item()); if (!take(',')) break; } need(close, 'to close this'); return r; };
+
+  const type = () => { const line = peek().line, id = name('of a type'); return { id, dims: take('[') ? list(']', expr) : [], line }; };
+  const block = (what, line, stops = ['end']) => {
+    const b = [];
+    for (;;) {
+      lines();
+      if (stops.some(s => is(s))) return b;
+      if (peek().t === 'eof') fail(`This "${what}" is never closed with "end"`, line);
+      b.push(stmt());
+    }
+  };
+  const closed = (what, line) => { const b = block(what, line); p++; eol(); return b; };
+
+  function stmt() {
+    const { line } = peek();
+    if (take('if')) return ifRest(line);
+    if (take('while')) { const c = bin(0); eol(); return { k: 'while', c, body: closed('while', line), line }; }
+    if (take('each')) {
+      const id = name('after "each"'); need('in', 'after the name');
+      const from = bin(0);
+      let to = null, open = false;
+      if (is('to') || is('upto')) { open = T[p++].v === 'upto'; to = bin(0); }
+      eol();
+      return { k: 'each', id, from, to, open, body: closed('each', line), line };
+    }
+    if (take('return')) { const e = peek().t === 'nl' ? null : expr(); eol(); return { k: 'return', e, line }; }
+    if (is('stop') || is('skip')) { const k = T[p++].v; eol(); return { k, line }; }
+    if (is('raw') || is('var')) { const raw = !!take('raw'); need('var', 'after raw'); const id = name('for the variable'); need(':', 'and a type'); const t = type(); eol(); return { k: 'var', raw, id, t, line }; }
+    if (take('when')) {
+      const e = bin(0), cases = []; let no = null; eol(); lines();
+      while (take('is')) {
+        const l = peek().line, vs = [bin(0)]; while (take(',')) vs.push(bin(0));
+        if (take('then') && peek().t !== 'nl') { cases.push({ vs, body: [stmt()], line: l }); lines(); continue; }
+        eol(); cases.push({ vs, body: block('when', line, ['is', 'else', 'end']), line: l });
+      }
+      if (!cases.length) fail('A "when" needs lines like: is KNIGHT then ...', line);
+      if (take('else')) no = peek().t === 'nl' ? block('when', line) : [stmt()];
+      lines(); need('end', 'to close this "when"'); eol();
+      return { k: 'when', e, cases, no, line };
+    }
+    if (take('const')) { const id = name('for the constant'); need('=', 'after the name'); const e = expr(); eol(); return { k: 'const', id, e, line }; }
+    if (take('parallel')) { const n = bin(0); const f = name('of a function'), spec = take('[') ? list(']', expr) : []; eol(); return { k: 'parallel', n, f, spec, line }; }
+    const e = expr();
+    const arrow = ['->', '->+', '->-', '->|', '->&', '->^'].find(o => is(o));
+    if (!arrow) {
+      if (is('=')) fail('To store a value use an arrow: 5 -> x', line);
+      eol(); return { k: 'expr', e, line };
+    }
+    p++;
+    const to = postfix(), t = take(':') ? type() : null;
+    eol();
+    return { k: 'set', op: arrow.slice(2), e, to, t, line };
+  }
+  function ifRest(line) {
+    const c = bin(0);
+    if (take('then') && peek().t !== 'nl') return { k: 'if', c, yes: [stmt()], no: [], line };
+    eol();
+    const yes = block('if', line, ['end', 'else']);
+    let no = [];
+    if (take('else')) {
+      const l2 = peek().line;
+      if (take('if')) return { k: 'if', c, yes, no: [ifRest(l2)], line };
+      no = block('else', line);
+    }
+    p++; eol();
+    return { k: 'if', c, yes, no, line };
+  }
+
+  function expr() { // value then f(x) then g
+    let a = bin(0);
+    for (;;) {
+      let n = 0;
+      while (peek(n).t === 'nl') n++;
+      if (!is('then', n)) return a;
+      p += n + 1;
+      const { line } = peek();
+      let f = { k: 'name', id: name('of a function after "then"'), line };
+      if (take('[')) f = { k: 'index', of: f, at: list(']', expr), line };
+      a = { k: 'call', f, args: [a, ...(take('(') ? list(')', expr) : [])], line };
+    }
+  }
+  // Bit operators bind tighter than comparisons, so  a & b == 0  means (a & b) == 0
+  const LV = [['or'], ['and'], ['==', '!=', '<', '>', '<=', '>='], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
+  function bin(l) {
+    if (l === LV.length) return unary();
+    if (l === 2 && is('not')) { const { line } = T[p++]; return { k: 'not', e: bin(2), line }; }
+    let a = bin(l + 1);
+    for (;;) {
+      const op = LV[l].find(o => is(o));
+      if (!op) return a;
+      const { line } = T[p++];
+      a = { k: 'bin', op, a, b: bin(l + 1), line };
+    }
+  }
+  function unary() {
+    if (is('-') || is('~')) { const { v, line } = T[p++]; return { k: 'un', op: v, e: unary(), line }; }
+    return postfix();
+  }
+  function postfix() {
+    let e = primary();
+    for (;;) {
+      const { line } = peek();
+      if (take('(')) e = { k: 'call', f: e, args: list(')', expr), line };
+      else if (take('[')) e = { k: 'index', of: e, at: list(']', expr), line };
+      else if (take('.')) e = { k: 'field', of: e, id: name('of a field'), line };
+      else return e;
+    }
+  }
+  function primary() {
+    const k = T[p++], { line } = k;
+    if (k.t === 'num') return { k: 'num', v: k.v, line };
+    if (k.t === 'str') {
+      if (!/[{}]/.test(k.v)) return { k: 'str', v: k.v, line };
+      const parts = []; let rest = k.v, text = ''; // "score {x}"; {{ prints one brace
+      while (rest) {
+        if (rest.startsWith('{{') || rest.startsWith('}}')) { text += rest[0]; rest = rest.slice(2); continue; }
+        if (rest[0] !== '{') { text += rest[0]; rest = rest.slice(1); continue; }
+        const end = rest.indexOf('}'); if (end < 0) fail('A { in text needs a matching }. To print a plain { write {{', line);
+        parts.push({ k: 'str', v: text, line }); text = '';
+        const saved = [T, p]; T = lex(rest.slice(1, end), line.file); for (const t of T) t.line = line; p = 0;
+        parts.push(expr()); if (peek().t !== 'nl') fail(`Didn't expect ${show(peek())} inside the { }`, line);
+        [T, p] = saved; rest = rest.slice(end + 1);
+      }
+      parts.push({ k: 'str', v: text, line });
+      return { k: 'str', v: k.v, parts: parts.filter(x => x.k !== 'str' || x.v), line };
+    }
+    if (k.v === '[' && k.t === 'op') return { k: 'list', xs: list(']', expr), line };
+    if (k.t === 'name') return { k: 'name', id: k.v, line };
+    if (k.v === 'yes' || k.v === 'no') return { k: 'bool', v: k.v === 'yes', line };
+    if (k.v === 'tune' && k.t === 'kw') {
+      const number = () => { const neg = take('-'), t = T[p++]; if (t.t !== 'num') fail('tune needs a number, like: tune 85 or tune 85 in 40 to 150', line); return [neg ? -t.v : t.v, neg ?? t, t]; };
+      const [v, a, z] = number();
+      let lo = v > 0n ? v / 2n : v * 2n, hi = v > 0n ? v * 2n : v / 2n;
+      if (v === 0n) { lo = -10n; hi = 10n; }
+      if (take('in')) { [lo] = number(); need('to', 'between the two limits'); [hi] = number(); }
+      if (lo > v || v > hi || lo === hi) fail(`tune needs limits around ${v}, like: tune ${v} in ${v - 10n} to ${v + 10n}`, line);
+      TUNES.push({ v: Number(v), lo: Number(lo), hi: Number(hi), line, full: k.full, at: a.at, end: z.at + String(z.v).length });
+      return { k: 'tune', v, id: TUNES.length - 1, line };
+    }
+    if (k.v === '(' && k.t === 'op') { const e = expr(); need(')', 'to close the bracket'); return e; }
+    if (k.v === 'if' && k.t === 'kw') {
+      const c = bin(0); need('then', 'after the condition');
+      const a = bin(0); need('else', 'so there is always a value');
+      return { k: 'pick', c, a, b: bin(0), line };
+    }
+    p--; fail(`Expected a value, found ${show(k)}`, line);
+  }
+
+  function top() {
+    const { line } = peek();
+    if (take('use')) { const v = T[p++].v; eol(); return { k: 'use', v, line }; }
+    if (take('const')) {
+      const id = name('for the constant'), t = take(':') ? type() : null;
+      need('=', 'after the name'); const e = expr(); eol(); return { k: 'const', id, t, e, line };
+    }
+    if (take('enum')) { let first = name('in the enum'), id = null; if (take(':')) { id = first; first = name('in the enum'); } const ids = [first]; while (take(',')) ids.push(name('in the enum')); eol(); return { k: 'enum', id, ids, line }; }
+    if (take('struct')) {
+      const id = name('for the struct'), size = take(':') ? expr() : null, fields = [];
+      eol(); lines();
+      while (!is('end')) { const f = name('of a field'); need(':', 'and a type'); fields.push([f, type()]); eol(); lines(); }
+      p++; eol();
+      return { k: 'struct', id, size, fields, line };
+    }
+    if (is('own') || is('shared') || is('var')) {
+      const kind = is('var') ? '' : T[p++].v; need('var', 'here');
+      const id = name('for the variable'); need(':', 'and a type'); const t = type();
+      if (is('=') && peek(1).v === 'file' && peek(2).t === 'str') { p += 2; const file = T[p++].v; eol(); return { k: 'global', kind, id, t, file, line }; }
+      const e = take('=') ? expr() : null; eol();
+      return { k: 'global', kind, id, t, e, line };
+    }
+    if (take('table')) {
+      const id = name('for the table'); need('[', 'with the table inputs');
+      const ps = list(']', () => { const n = name('of an input'); need(':', 'and a size'); return [n, bin(0)]; });
+      need(':', 'and a type'); const t = type(); need('=', 'and a formula'); const e = expr(); eol();
+      return { k: 'table', id, ps, t, e, line };
+    }
+    if (take('startup')) { eol(); return { k: 'startup', body: closed('startup', line), line }; }
+    if (take('fn')) {
+      const id = name('for the function');
+      const cps = take('[') ? list(']', () => {
+        const c = { n: name('of an input') };
+        if (take(':')) { const a = bin(0); if (take('to')) { c.from = a; c.to = bin(0); } else c.type = a; }
+        return c;
+      }) : [];
+      need('(', 'before the inputs');
+      const ps = list(')', () => { const mut = !!take('var'), n = name('of an input'); need(':', 'and a type'); return { n, mut, t: type() }; });
+      const ret = take(':') ? type() : null;
+      if (take('=')) { const l = peek().line, e = expr(); eol(); return { k: 'fn', id, cps, ps, ret, body: [{ k: 'return', e, line: l }], line }; }
+      eol();
+      return { k: 'fn', id, cps, ps, ret, body: closed('fn', line), line };
+    }
+    if (take('follow')) {
+      const id = name('for this'); need('(', 'before the position');
+      const b = name('for the position'); need(':', 'and its struct'); const t = type(); need(')', 'after the position'); eol();
+      const parts = {}, HOW = { rows: 'expr', start: 'expr', plies: 'expr', changed: 'old', row: 's' };
+      for (;;) {
+        lines();
+        if (take('end')) {
+          for (const w in HOW) if (!parts[w]) fail(`"follow" needs a "${w}" part`, line);
+          eol(); return { k: 'follow', id, b, t, parts, line };
+        }
+        const l = peek().line, w = name('of a part');
+        if (!HOW[w]) fail(`"follow" has no part called "${w}". It has: ${Object.keys(HOW).join(', ')}`, l);
+        if (HOW[w] === 'expr') { parts[w] = { v: bin(0), line: l }; eol(); }
+        else { const v = name('here'); eol(); parts[w] = { v, body: closed(w, l), line: l }; }
+      }
+    }
+    if (take('search')) {
+      const id = name('for the search'); need('(', 'before the position');
+      const b = name('for the position'); need(':', 'and its struct'); const t = type(); need(')', 'after the position'); eol();
+      const parts = {};
+      for (;;) {
+        lines();
+        if (take('end')) { eol(); return { k: 'search', id, b, t, parts, line }; }
+        if (peek().t === 'eof') fail('This "search" is never closed with "end"', line);
+        const l = peek().line, w = name('of a search part');
+        if (!SEARCH_PARTS[w]) fail(`A search has no part called "${w}". It can have: ${Object.keys(SEARCH_PARTS).join(', ')}`, l);
+        if (parts[w]) fail(`This search already has a "${w}" part`, l);
+        const part = { line: l };
+        if (w === 'moves') { part.v = name('for the list of moves'); need(':', 'and its struct'); part.t = type(); }
+        else if (SEARCH_PARTS[w].move) part.v = name(`for the move, like "${w} m"`);
+        else if (SEARCH_PARTS[w].exprs) {
+          part.v = [bin(0)]; while (take(',')) part.v.push(bin(0));
+          if (part.v.length !== SEARCH_PARTS[w].exprs) fail(w === 'memory' ? 'memory needs a key and a size, like: memory b.key, 1 << 20' : `${w} needs one number`, l);
+          eol(); parts[w] = part; continue;
+        }
+        eol();
+        part.body = closed(w, l);
+        parts[w] = part;
+      }
+    }
+    fail(`Expected a declaration (fn, struct, table, var, search...), found ${show(peek())}`, line);
+  }
+  const out = [];
+  for (;;) {
+    lines();
+    if (peek().t === 'eof') return out;
+    const from = p;
+    try { out.push(top()); } catch (e) { // carry on at the next declaration
+      note(e);
+      const begins = k => k.left && k.t === 'kw' && k.v !== 'end' && k.v !== 'else';
+      if (p === from) p++;
+      while (peek().t !== 'eof' && !begins(peek())) p++;
+    }
+  }
+}
+
+function load(file, seen = new Set()) {
+  file = path.resolve(file);
+  const me = path.basename(file);
+  if (seen.has(file)) return [];
+  seen.add(file);
+  if (!fs.existsSync(file)) throw new DriftError(`Can't find ${file}`);
+  const sees = new Set(); USES.set(me, sees);
+  return parse(lex(fs.readFileSync(file, 'utf8'), path.basename(file), file))
+    .map(d => ({ ...d, dir: path.dirname(file) })).flatMap(d => {
+      if (d.k !== 'use') return [d];
+      const out = load(path.resolve(path.dirname(file), d.v), seen), other = path.basename(d.v);
+      sees.add(other); for (const x of USES.get(other) ?? []) sees.add(x);
+      return out;
+    });
+}
+
+// ------------------------------------------------------------ search
+// A "search" describes a game. It becomes ordinary functions: some that walk the tree, and one per part.
+const SEARCH_PARTS = {
+  moves: { must: 'to list the legal moves' }, play: { must: 'to make a move', move: true },
+  leaf: { must: 'to score a position at full depth' }, none: { must: 'to score a position with no moves' },
+  order: { move: true }, cut: {}, drop: { move: true }, reduce: { move: true }, learn: { move: true },
+  draw: {}, check: {}, estimate: {}, extend: {}, pass: {},
+  memory: { exprs: 2 }, win: { exprs: 1 }, halt: {}, begin: {}, report: {},
+};
+// "follow" keeps the first layer of a neural network up to date. It never trusts the play code:
+// it compares positions and works out which rows to add and subtract, so it can't drift out of step.
+function expandFollow(d, check) {
+  const { id, b, parts: P, line } = d, S = d.t.id;
+  const src = `
+own var ${id}_sum: i16[PLIES, 2, WIDTH_]
+own var ${id}__b: ${S}[PLIES]
+own var ${id}__ok: bool[PLIES]
+fn ${id}__changed(${b}: ${S}, ${P.changed.v}: ${S}): bits
+end
+fn ${id}__row[who: int](${b}: ${S}, ${P.row.v}: int): int
+end
+fn ${id}__fresh[who: int](b: ${S}, var out: i16[WIDTH_])
+  START_ -> out
+  each s in ~bits(0)
+    ${id}__row[who](b, s) -> r
+    if r >= 0 then ROWS_[r] ->+ out
+  end
+end
+fn ${id}__apply[who: int](b: ${S}, from: int, ply: int, diff: bits)
+  raw var add: int[64]
+  raw var sub: int[64]
+  0 -> na
+  0 -> ns
+  each s in diff
+    ${id}__row[who](${id}__b[from], s) -> x
+    ${id}__row[who](b, s) -> y
+    if x != y
+      if x >= 0
+        x -> sub[ns]
+        1 ->+ ns
+      end
+      if y >= 0
+        y -> add[na]
+        1 ->+ na
+      end
+    end
+  end
+  if na == 1 and ns == 1
+    ${id}_sum[from, who] + ROWS_[add[0]] - ROWS_[sub[0]] -> ${id}_sum[ply, who]
+  else if na == 1 and ns == 2
+    ${id}_sum[from, who] + ROWS_[add[0]] - ROWS_[sub[0]] - ROWS_[sub[1]] -> ${id}_sum[ply, who]
+  else if na == 2 and ns == 2
+    ${id}_sum[from, who] + ROWS_[add[0]] + ROWS_[add[1]] - ROWS_[sub[0]] - ROWS_[sub[1]] -> ${id}_sum[ply, who]
+  else
+    if from != ply then ${id}_sum[from, who] -> ${id}_sum[ply, who]
+    each i in 0 upto na
+      ROWS_[add[i]] ->+ ${id}_sum[ply, who]
+    end
+    each i in 0 upto ns
+      ROWS_[sub[i]] ->- ${id}_sum[ply, who]
+    end
+  end
+end
+fn ${id}_at(b: ${S}, ply: int)
+  ply -> from
+  0 -> diff: bits
+  64 -> n
+  if ${id}__ok[ply]
+    ${id}__changed(b, ${id}__b[ply]) -> diff
+    if diff == 0 then return
+    count(diff) -> n
+  end
+  if ply > 0
+    if ${id}__ok[ply - 1]
+      ${id}__changed(b, ${id}__b[ply - 1]) -> d
+      if count(d) <= n
+        d -> diff
+        count(d) -> n
+        ply - 1 -> from
+      end
+    end
+  end
+  if n > 14
+    ${id}__fresh[0](b, ${id}_sum[ply, 0])
+    ${id}__fresh[1](b, ${id}_sum[ply, 1])
+  else
+    ${id}__apply[0](b, from, ply, diff)
+    ${id}__apply[1](b, from, ply, diff)
+  end
+  b -> ${id}__b[ply]
+  yes -> ${id}__ok[ply]
+  ${check ? `${id}__verify[0](b, ply)
+  ${id}__verify[1](b, ply)` : ''}
+end
+${check ? `fn ${id}__verify[who: int](b: ${S}, ply: int)
+  var t: i16[WIDTH_]
+  ${id}__fresh[who](b, t)
+  if sum(abs(t - ${id}_sum[ply, who])) != 0
+    say("${line.file}:${line.n}: ${id} is out of step. Does \\"changed\\" report every square whose row differs?")
+    crash()
+  end
+end` : ''}
+`.replaceAll('\\"', "'");
+  const T = lex(src, line.file);
+  for (const t of T) t.line = line;
+  const swap = { PLIES: P.plies.v, ROWS_: P.rows.v, START_: P.start.v };
+  const fill = x => {
+    if (Array.isArray(x)) return x.map(fill);
+    if (!x || typeof x !== 'object' || x === line) return x;
+    if (x.k === 'name' && x.id === 'WIDTH_') return { k: 'width', of: P.start.v, line };
+    if (x.k === 'name' && swap[x.id]) return swap[x.id];
+    for (const k in x) x[k] = fill(x[k]);
+    return x;
+  };
+  const out = fill(parse(T));
+  for (const f of out) for (const w of ['changed', 'row']) if (f.id === `${id}__${w}`) { f.body = P[w].body; f.line = P[w].line; }
+  return out;
+}
+const NO_CUT = '-2147483647', BIG = '2000000000';
+function expandSearch(d, decls) {
+  const { id, b, parts: P, line } = d, S = d.t.id;
+  for (const [w, r] of Object.entries(SEARCH_PARTS)) if (r.must && !P[w]) fail(`This search needs a "${w}" part ${r.must}`, line);
+  if (P.memory && !P.win) fail('A search with "memory" also needs "win": the score above which a score means a forced win', P.memory.line);
+  const L = P.moves.t.id, list = decls.find(x => x.k === 'struct' && x.id === L) ?? fail(`"${L}" must be a struct`, P.moves.line);
+  const m = list.fields.find(f => f[0] === 'm')?.[1], size = m?.dims[0];
+  if (!size || !list.fields.some(f => f[0] === 'n')) fail(`${L} needs two fields: "n", how many moves, and "m", an array of moves`, P.moves.line);
+  if (P.memory && !['u8', 'u16'].includes(m.id)) fail(`"memory" keeps moves in 16 bits, so ${L}.m must be u8 or u16`, P.memory.line);
+  const on = (w, code) => P[w] ? code : '', sorted = P.order || P.memory;
+  // What each part can see: [name, type] pairs become its inputs
+  const known = [...(P.check ? ['checked: bool'] : []), ...(P.estimate ? ['static: int'] : [])];
+  const knownArgs = [...(P.check ? ['checked'] : []), ...(P.estimate ? ['static'] : [])];
+  const at = ['depth: int', 'ply: int', 'alpha: int', 'beta: int'], v = w => `${P[w]?.v}: int`;
+  const SEES = {
+    moves: [`var ${P.moves.v}: ${L}`], play: [v('play'), 'ply: int'], leaf: at, none: ['ply: int', ...(P.check ? ['checked: bool'] : [])],
+    order: [v('order'), 'ply: int'], cut: [...at, ...known], drop: [v('drop'), 'nth: int', 'best: int', ...at, ...known],
+    reduce: [v('reduce'), 'nth: int', ...at, ...known], learn: [v('learn'), 'good: bool', 'refuter: int', 'depth: int', 'ply: int'],
+    draw: ['ply: int'], check: [], estimate: ['ply: int'], extend: ['depth: int', 'ply: int', 'known: int', ...(P.check ? ['checked: bool'] : [])], pass: [...at, ...known],
+  };
+  const GIVES = { leaf: 'int', none: 'int', order: 'int', cut: 'int', drop: 'bool', reduce: 'int', draw: 'bool', check: 'bool', estimate: 'int', extend: 'int', pass: 'bool' };
+  const LAST = { cut: NO_CUT, drop: 'no', reduce: '0', extend: '0', draw: 'no', pass: 'no' };
+  const hooks = Object.entries(SEES).filter(([w]) => P[w]).map(([w, sees]) =>
+    `fn ${id}__${w}[us: 0 to 1, pv: int](${w === 'play' || w === 'pass' ? 'var ' : ''}${[`${b}: ${S}`, ...sees].join(', ')})${GIVES[w] ? ': ' + GIVES[w] : ''}\n${LAST[w] ? `return ${LAST[w]}\n` : ''}end`).join('\n');
+  const ask = (w, ...args) => `${id}__${w}[us, pv](${['b', ...args].join(', ')})`;
+  const walk = (us, pv, args) => `-${id}__walk[${us}, how, ${pv}](next, ${args})`;
+  const src = `
+struct ${id}__Entry: 16
+  key: u64
+  score: i32
+  move: u16
+  depth: i8
+  bound: u8
+end
+own var ${id}_move: int
+own var ${id}_nodes: u64
+own var ${id}_cuts: u64
+own var ${id}_thread: int
+own var ${id}__tick: u32
+shared var ${id}_stop: bool
+shared var ${id}_total: u64
+var ${id}__start: i64
+var ${id}__soft: i64
+var ${id}__hard: i64
+var ${id}__depth: int
+var ${id}__job: ${S}
+var ${id}__answer: int
+var ${id}__score: int
+${hooks}
+${on('memory', `shared var ${id}__tt: ${id}__Entry[TT_SIZE]
+fn ${id}__key(${b}: ${S}): u64
+end
+fn ${id}__slot(b: ${S}): int = int(mulhi(${id}__key(b), TT_SIZE))
+fn ${id}_recall(b: ${S}): int
+  ${id}__slot(b) -> at
+  return if ${id}__tt[at].key == ${id}__key(b) and ${id}__tt[at].bound != 0 then int(${id}__tt[at].move) else 0
+end
+fn ${id}_forget()
+  each i in 0 upto TT_SIZE
+    0 -> ${id}__tt[i].bound
+    0 -> ${id}__tt[i].key
+  end
+end`)}
+${on('halt', `fn ${id}__halt(): bool
+  return no
+end`)}
+${on('begin', `fn ${id}__begin(thread: int)
+end`)}
+${on('report', `fn ${id}__report(${b}: ${S}, depth: int, score: int, move: int, nodes: u64, ms: i64)
+end`)}
+fn ${id}__clock()
+  if ${id}_thread != 0 then return
+  if ${id}__hard >= 0 and clock_ms() - ${id}__start >= ${id}__hard then yes -> ${id}_stop
+  ${on('halt', `if ${id}__halt() then yes -> ${id}_stop`)}
+end
+fn ${id}[us: 0 to 1, how: int](b: ${S}, depth: int): int
+  0 -> ${id}_move
+  0 -> ${id}_nodes
+  0 -> ${id}_cuts
+  0 -> ${id}_thread
+  -1 -> ${id}__hard
+  no -> ${id}_stop
+  ${on('begin', `${id}__begin(0)`)}
+  return ${id}__walk[us, how, 1](b, -${BIG}, ${BIG}, depth, 0, yes)
+end
+fn ${id}_deepen[us: 0 to 1, how: int](b: ${S}, depth: int, soft: i64, hard: i64, threads: int): int
+  clock_ms() -> ${id}__start
+  soft -> ${id}__soft
+  hard -> ${id}__hard
+  depth -> ${id}__depth
+  b -> ${id}__job
+  0 -> ${id}__answer
+  0 -> ${id}__score
+  0 -> ${id}_total
+  no -> ${id}_stop
+  parallel threads ${id}__worker[us, how]
+  ${id}__answer -> ${id}_move
+  return ${id}__score
+end
+fn ${id}__worker[us: 0 to 1, how: int](thread: int)
+  thread -> ${id}_thread
+  0 -> ${id}_nodes
+  0 -> ${id}_cuts
+  0 -> ${id}_move
+  0 -> ${id}__tick
+  ${on('begin', `${id}__begin(thread)`)}
+  0 -> last_score
+  each depth in 1 + (thread & 1) to ${id}__depth
+    -${BIG} -> low
+    ${BIG} -> high
+    25 -> gap
+    if how == PVS and depth >= 5       # expect a score close to the last one, and look again if that was wrong
+      last_score - gap -> low
+      last_score + gap -> high
+    end
+    0 -> v
+    while yes
+      ${id}__walk[us, how, 1](${id}__job, low, high, depth, 0, yes) -> v
+      if ${id}_stop then stop
+      if v <= low and low > -${BIG}
+        (if gap > 400 then -${BIG} else v - gap) -> low
+      else if v >= high and high < ${BIG}
+        (if gap > 400 then ${BIG} else v + gap) -> high
+      else
+        stop
+      end
+      gap * 3 -> gap
+    end
+    v -> last_score
+    if ${id}_stop then stop
+    if thread == 0
+      v -> ${id}__score
+      ${id}_move -> ${id}__answer
+      clock_ms() - ${id}__start -> ms
+      ${on('report', `${id}__report(${id}__job, depth, v, ${id}_move, ${id}_nodes, ms)`)}
+      if ms > ${id}__soft then stop
+    end
+  end
+  if thread == 0
+    if ${id}__answer == 0 then ${id}_move -> ${id}__answer
+    yes -> ${id}_stop
+  end
+  ${id}_nodes ->+ ${id}_total
+end
+fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, full: int, ply: int, may_pass: bool): int
+  1 ->+ ${id}_nodes
+  if full <= 0 then return ${ask('leaf', 'full', 'ply', 'alpha', 'beta')}
+  1 ->+ ${id}__tick
+  if ${id}__tick & 255 == 0 then ${id}__clock()
+  if ${id}_stop then return 0
+  full -> depth
+  alpha -> a
+  0 -> hint
+  ${on('draw', `if how != MINIMAX and ply > 0
+    if ${ask('draw', 'ply')} then return 0
+  end`)}
+  ${on('memory', `${id}__key(b) -> key
+  ${id}__slot(b) -> at
+  if how != MINIMAX
+    if ${id}__tt[at].key == key and ${id}__tt[at].bound != 0
+      int(${id}__tt[at].move) -> hint
+      if pv == 0 and ${id}__tt[at].depth >= depth
+        int(${id}__tt[at].score) -> v
+        if v > WIN then ply ->- v
+        if v < -WIN then ply ->+ v
+        ${id}__tt[at].bound -> bd
+        if bd == 1 or (bd == 2 and v >= beta) or (bd == 3 and v <= a) then return v
+      end
+    end
+  end`)}
+  ${on('check', `${ask('check')} -> checked`)}
+  ${on('extend', `if how != MINIMAX then ${ask('extend', 'depth', 'ply', 'hint', ...(P.check ? ['checked'] : []))} ->+ depth`)}
+  ${on('estimate', `0 -> static
+  if how != MINIMAX and pv == 0${P.check ? ' and not checked' : ''} then ${ask('estimate', 'ply')} -> static`)}
+  ${on('cut', `if how != MINIMAX and pv == 0
+    ${ask('cut', 'depth', 'ply', 'alpha', 'beta', ...knownArgs)} -> c
+    if c != ${NO_CUT} then return c
+  end`)}
+  ${on('pass', `if how != MINIMAX and pv == 0
+    if may_pass and depth >= 3
+      b -> next
+      if ${id}__pass[us, pv](${['next', 'depth', 'ply', 'alpha', 'beta', ...knownArgs].join(', ')})
+        ${walk('1 - us', 0, '-beta, 1 - beta, depth - 3 - depth / 4, ply + 1, no')} -> v
+        if v >= beta and not ${id}_stop then return ${P.win ? 'min(v, WIN)' : 'v'}
+      end
+    end
+  end`)}
+  raw var l: ${L}
+  0 -> l.n
+  ${ask('moves', 'l')}
+  int(l.n) -> n
+  if n == 0 then return ${ask('none', 'ply', ...(P.check ? ['checked'] : []))}
+  ${sorted ? `raw var s: i32[LIST_SIZE]
+  if how != MINIMAX
+    each i in 0 upto n
+      int(l.m[i]) -> m
+      ${P.order ? `${ask('order', 'm', 'ply')}` : '0'} -> s[i]
+      ${on('memory', 'if m == hint and hint != 0 then 1 << 30 -> s[i]')}
+    end
+  end` : ''}
+  -${BIG} -> best
+  0 -> best_move
+  each i in 0 upto n
+    ${sorted ? `if how != MINIMAX
+      i -> top
+      each j in i + 1 upto n
+        if s[j] > s[top] then j -> top
+      end
+      l.m[top] -> hold
+      s[top] -> score
+      l.m[i] -> l.m[top]
+      s[i] -> s[top]
+      hold -> l.m[i]
+      score -> s[i]
+    end` : ''}
+    int(l.m[i]) -> m
+    0 -> r
+    if how != MINIMAX
+      ${on('drop', `if i > 0
+        if ${ask('drop', 'm', 'i', 'best', 'depth', 'ply', 'a', 'beta', ...knownArgs)}
+          1 ->+ ${id}_cuts
+          skip
+        end
+      end`)}
+      ${on('reduce', `if i > 0 then max(min(${ask('reduce', 'm', 'i', 'depth', 'ply', 'a', 'beta', ...knownArgs)}, depth - 2), 0) -> r`)}
+    end
+    b -> next
+    ${id}__play[us, pv](next, m, ply)
+    ${on('memory', `if how != MINIMAX then prefetch(${id}__tt[${id}__slot(next)])`)}
+    0 -> v
+    if how == MINIMAX
+      ${walk('1 - us', 0, `-${BIG}, ${BIG}, depth - 1, ply + 1, no`)} -> v
+    else if how == ALPHABETA
+      ${walk('1 - us', 0, '-beta, -a, depth - 1 - r, ply + 1, yes')} -> v
+      if r > 0 and v > a then ${walk('1 - us', 0, '-beta, -a, depth - 1, ply + 1, yes')} -> v
+    else if i == 0
+      ${walk('1 - us', 'pv', '-beta, -a, depth - 1, ply + 1, yes')} -> v
+    else
+      ${walk('1 - us', 0, '-a - 1, -a, depth - 1 - r, ply + 1, yes')} -> v
+      if v > a and r > 0 then ${walk('1 - us', 0, '-a - 1, -a, depth - 1, ply + 1, yes')} -> v
+      if pv == 1
+        if v > a and v < beta then ${walk('1 - us', 1, '-beta, -a, depth - 1, ply + 1, yes')} -> v
+      end
+    end
+    if ${id}_stop then return 0
+    if v > best
+      v -> best
+      if ply == 0 and (v > a or i == 0) then m -> ${id}_move
+      if how != MINIMAX and v > a
+        v -> a
+        m -> best_move
+        if a >= beta
+          n - i - 1 ->+ ${id}_cuts
+          ${on('learn', `${ask('learn', 'm', 'yes', 'm', 'depth', 'ply')}
+          each j in 0 upto i
+            ${ask('learn', 'int(l.m[j])', 'no', 'm', 'depth', 'ply')}
+          end`)}
+          stop
+        end
+      end
+    end
+  end
+  ${on('memory', `if how != MINIMAX
+    best -> v
+    if v > WIN then ply ->+ v
+    if v < -WIN then ply ->- v
+    if best_move != 0 or ${id}__tt[at].key != key then best_move -> ${id}__tt[at].move
+    key -> ${id}__tt[at].key
+    v -> ${id}__tt[at].score
+    depth -> ${id}__tt[at].depth
+    (if best >= beta then 2 else if best_move != 0 then 1 else 3) -> ${id}__tt[at].bound
+  end`)}
+  return best
+end
+`;
+  const T = lex(src, line.file);
+  for (const t of T) t.line = line;
+  const swap = { LIST_SIZE: size, TT_SIZE: P.memory?.v[1], WIN: P.win?.v[0] };
+  const fill = x => {
+    if (Array.isArray(x)) return x.map(fill);
+    if (!x || typeof x !== 'object' || x === line) return x;
+    if (x.k === 'name' && swap[x.id]) return swap[x.id];
+    for (const k in x) x[k] = fill(x[k]);
+    return x;
+  };
+  const out = fill(parse(T));
+  for (const f of out) {
+    const w = f.k === 'fn' && f.id.startsWith(id + '__') && f.id.slice(id.length + 2);
+    if (w === 'key') f.body = [{ k: 'return', e: P.memory.v[0], line: P.memory.line }];
+    else if (P[w]?.body) { f.body = [...P[w].body, ...f.body]; f.line = P[w].line; }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------ types
+const CT = { i8: 'int8_t', i16: 'int16_t', i32: 'int32_t', i64: 'int64_t', u8: 'uint8_t', u16: 'uint16_t', u32: 'uint32_t', u64: 'uint64_t', bits: 'uint64_t', bool: 'bool', text: 'const char*', lit: 'int64_t' };
+const BITS = { i8: 8, i16: 16, i32: 32, i64: 64, u8: 8, u16: 16, u32: 32, u64: 64, bits: 64, bool: 1 };
+const SIGNED = new Set(['i8', 'i16', 'i32', 'i64']);
+const isArr = t => !!t?.dims, isStruct = t => !!t?.struct, isInt = t => typeof t === 'string' && t !== 'text' && t !== 'void';
+const tname = t => t === 'lit' ? 'a number' : t === 'i32' ? 'int' : typeof t === 'string' ? t : isArr(t) ? `${tname(t.of)}[${t.dims.join(', ')}]` : t.struct;
+const sameT = (a, b) => tname(a) === tname(b);
+const cdecl = (t, n) => isArr(t) ? `${cdecl(t.of, '')}${n}${t.dims.map(d => `[${d}]`).join('')}` : `${isStruct(t) ? t.struct : CT[t]} ${n}`;
+const wrap = (v, t) => t === 'lit' ? v : t === 'bool' ? (v ? 1n : 0n) : SIGNED.has(t) ? BigInt.asIntN(BITS[t], v) : BigInt.asUintN(BITS[t], v);
+const PLAIN = new Set(['i32', 'u32', 'i64', 'u64', 'bits', 'lit', 'text', 'void']);
+const promote = t => typeof t !== 'string' || PLAIN.has(t) ? t : 'i32'; // small numbers and enums calculate as int
+const num = v => {
+  if (v >= -(2n ** 31n) && v < 2n ** 31n) return v < 0n ? `(${v})` : `${v}`;
+  if (v < 0n) return `((int64_t)0x${BigInt.asUintN(64, v).toString(16)}ULL)`;
+  return v < 2n ** 63n ? `0x${v.toString(16)}LL` : `0x${v.toString(16)}ULL`;
+};
+
+// The closest known word to a misspelt one
+const closest = (word, options) => {
+  let best = '', score = Math.min(3, Math.ceil(word.length / 2));
+  for (const o of options) {
+    if (o.includes('__') || Math.abs(o.length - word.length) >= score) continue;
+    let row = [...Array(o.length + 1).keys()];
+    for (let i = 1; i <= word.length; i++) { const next = [i]; for (let j = 1; j <= o.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (word[i - 1] !== o[j - 1])); row = next; }
+    if (row[o.length] < score) { score = row[o.length]; best = o; }
+  }
+  return best ? `. Did you mean "${best}"?` : '';
+};
+
+// ------------------------------------------------------------ checker + C generator
+function compile(decls, opt = {}) {
+  const HOW = ['MINIMAX', 'ALPHABETA', 'PVS'], searches = decls.filter(d => d.k === 'search');
+  decls = decls.flatMap(d => d.k === 'search' ? expandSearch(d, decls) : d.k === 'follow' ? expandFollow(d, opt.check) : [d]);
+  const enums = new Map(), structs = new Map(), consts = new Map(), globals = new Map(), fns = new Map(), done = new Map(), queue = [];
+  const protos = [], bodies = [], heads = [], init = [];
+  let uid = 0, fn = null, usesPar = false;
+  const wide = i => { opt.simd = true; return i; }; // the program has SIMD loops
+  const known = new Map();
+  const define = (id, line) => { if (known.has(id) || BUILTIN[id] || TYPES[id]) fail(`"${id}" is already defined ${known.has(id) ? `in ${known.get(id)?.file}, line ${known.get(id)?.n}` : 'by Drift itself'}. Pick another name`, line); known.set(id, line); };
+  const TYPES = { int: 'i32', ...Object.fromEntries(['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bits', 'bool', 'text'].map(x => [x, x])) };
+
+  const K = (v, t = 'lit') => { v = wrap(v, t); return { t, k: v, c: t === 'lit' || t === 'bool' ? num(v) : `(${CT[t]})${num(v)}` }; };
+  const alignOf = t => isArr(t) ? alignOf(t.of) : isStruct(t) ? Math.max(...[...structs.get(t.struct).values()].map(alignOf)) : t === 'text' ? 8 : t === 'bool' ? 1 : BITS[t] / 8;
+  const sizeOf = t => {
+    if (isArr(t)) return t.dims.reduce((a, b) => a * b, sizeOf(t.of));
+    if (!isStruct(t)) return alignOf(t);
+    let at = 0;
+    for (const f of structs.get(t.struct).values()) at = Math.ceil(at / alignOf(f)) * alignOf(f) + sizeOf(f);
+    return Math.ceil(at / alignOf(t)) * alignOf(t);
+  };
+  const kint = (n, env, what) => { const r = ex(n, env); return r.k !== undefined ? r.k : fail(`${what} must be known when compiling${JSON.stringify(n, (k, v) => typeof v === 'bigint' ? 0 : v).includes('"k":"tune"') ? ', so it can\'t hold a tune number' : ''}`, n.line); };
+  // An array size: a number, or an enum. The enum is remembered, so the wrong kind of position is caught.
+  const sizeBy = (n, env, what) => {
+    if (n.k === 'name' && enums.has(n.id)) return { n: enums.get(n.id).length, by: n.id };
+    const r = ex(n, env); return { n: Number(kint(n, env, what)), by: enums.has(r.t) ? r.t : null };
+  };
+  const arrOf = (of, sizes) => ({ of, dims: sizes.map(x => x.n), by: sizes.map(x => x.by) });
+  const typeOf = (t, env) => {
+    const base = TYPES[t.id] ?? (structs.has(t.id) ? { struct: t.id } : fail(`Unknown type "${t.id}"${closest(t.id, [...Object.keys(TYPES), ...structs.keys()])}`, t.line));
+    return t.dims.length ? arrOf(base, t.dims.map(d => sizeBy(d, env, 'An array size'))) : base;
+  };
+
+  // Reading a value. Shared memory is read with relaxed atomics, which cost nothing on x86 and ARM.
+  const rd = r => r.shared && !isArr(r.t) && !isStruct(r.t) ? { t: r.t, c: `__atomic_load_n(&${r.c}, __ATOMIC_RELAXED)` } : r;
+  const scalar = (r, line, what = 'here') => isInt(r.t) ? rd(r) : fail(`Need a number ${what}, got ${tname(r.t)}`, line);
+  const cond = (r, line) => {
+    r = rd(r);
+    if (r.t === 'bool') return r;
+    if (r.t === 'bits') return r.k !== undefined ? K(r.k ? 1n : 0n, 'bool') : { t: 'bool', c: `(${r.c} != 0)` };
+    return fail(`A condition must be yes/no or bits, got ${tname(r.t)}. Compare it, like x != 0`, line);
+  };
+  const unify = (a, b, line) => {
+    if (a.t === 'lit' && b.t === 'lit') return 'lit';
+    if (a.t === 'lit' || b.t === 'lit') {
+      const [l, o] = a.t === 'lit' ? [a, b] : [b, a], t = promote(o.t);
+      return t === 'i32' && l.k !== undefined && BigInt.asIntN(32, l.k) !== l.k ? 'i64' : t;
+    }
+    if ((a.t === 'bits') !== (b.t === 'bits')) fail(`This mixes bits with ${tname(a.t === 'bits' ? b.t : a.t)}. Use bit(square) for one square, or bits(x) to convert`, line);
+    const rank = ['i32', 'u32', 'i64', 'u64', 'bits'];
+    return rank[Math.max(rank.indexOf(promote(a.t)), rank.indexOf(promote(b.t)))];
+  };
+  const convert = (r, t, line) => {
+    if (isArr(t) || isStruct(t) || isArr(r.t) || isStruct(r.t) || t === 'text' || r.t === 'text' || r.t === 'void') {
+      if (!sameT(t, r.t)) fail(`Expected ${tname(t)}, got ${r.t === 'void' ? 'nothing' : tname(r.t)}`, line);
+      if (isStruct(t) && r.shared) fail('Read shared structs one field at a time', line);
+      return r;
+    }
+    r = rd(r);
+    if (enums.has(t) && r.t !== t) { // only the right enum, or a plain written number, fits an enum
+      if (enums.has(r.t) || (r.t !== 'lit' && r.k === undefined)) fail(`Expected ${t}, got ${tname(r.t)}${enums.has(r.t) ? '' : `. Use ${t}(x) to convert`}`, line);
+      if (r.k !== undefined && (r.k < 0n || r.k >= BigInt(enums.get(t).length))) fail(`${t} has no value number ${r.k}`, line);
+    }
+    if (r.k !== undefined) return K(r.k, t);
+    if (r.t !== 'lit' && (t === 'bits') !== (r.t === 'bits')) fail(`Expected ${tname(t)}, got ${tname(r.t)}. ${t === 'bits' ? 'Use bit(square) for one square, or bits(x) to convert' : `Use ${tname(t)}(x) to convert`}`, line);
+    if (t === 'bool' && r.t !== 'bool') fail(`Expected yes/no, got ${tname(r.t)}`, line);
+    return r;
+  };
+
+  // Array expressions stay lazy: at(i) gives element i, so whole formulas become one SIMD loop.
+  const elem = (r, i) => r.at ? r.at(i) : isArr(r.t) ? { t: r.t.of, c: `${r.c}[${i}]`, shared: r.shared } : r;
+  const lift = (args, line, f) => {
+    const arrs = args.filter(a => isArr(a.t));
+    if (!arrs.length) return f(args);
+    const n = arrs[0].t.dims[0];
+    if (arrs.some(a => a.t.dims.length !== 1 || a.t.dims[0] !== n)) fail('Arrays in one formula need the same single size', line);
+    return { t: { of: f(args.map(a => elem(a, '0'))).t, dims: [n] }, at: i => f(args.map(a => elem(a, i))) };
+  };
+
+  const FOLD = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '&': (a, b) => a & b, '|': (a, b) => a | b, '^': (a, b) => a ^ b, '<<': (a, b) => a << b, '>>': (a, b) => a >> b,
+    '==': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '>': (a, b) => a > b, '<=': (a, b) => a <= b, '>=': (a, b) => a >= b };
+  function binop(op, a, b, line) {
+    const cmp = ['==', '!=', '<', '>', '<=', '>='].includes(op);
+    if (a.t === 'text' && b.t === 'text' && cmp) return { t: 'bool', c: `(strcmp(${a.c}, ${b.c}) ${op} 0)` };
+    a = scalar(a, line, `beside ${op}`); b = scalar(b, line, `beside ${op}`);
+    if (a.t === 'bool' && b.t === 'bool' && '&|^'.includes(op)) return { t: 'bool', c: `(${a.c} ${op} ${b.c})` };
+    if (enums.has(a.t) && enums.has(b.t) && a.t !== b.t) fail(`This mixes ${a.t} with ${b.t}`, line);
+    const shift = op === '<<' || op === '>>';
+    let t = shift ? (a.t === 'lit' && b.k === undefined ? 'i32' : promote(a.t)) : unify(a, b, line);
+    if (a.k !== undefined && b.k !== undefined) {
+      if ((op === '/' || op === '%') && b.k === 0n) fail('Division by zero', line);
+      const v = op === '/' ? a.k / b.k : op === '%' ? a.k % b.k : FOLD[op](t === 'lit' ? a.k : wrap(a.k, t), t === 'lit' || shift ? b.k : wrap(b.k, t));
+      return cmp ? K(v ? 1n : 0n, 'bool') : K(v, t);
+    }
+    if (!cmp && !shift && t !== 'i32' && t !== 'lit') return { t, c: `((${CT[t]})${a.c} ${op} ${b.c})` };
+    if (cmp && t !== 'i32') return { t: 'bool', c: `((${CT[t]})${a.c} ${op} (${CT[t]})${b.c})` };
+    return { t: cmp ? 'bool' : t, c: `(${a.c} ${op} ${b.c})` };
+  }
+
+  const two = f => (a, line) => lift(a, line, ([x, y]) => {
+    x = scalar(x, line); y = scalar(y, line);
+    if (x.k !== undefined && y.k !== undefined) return K((f === 'MIN') === (x.k < y.k) ? x.k : y.k, unify(x, y, line));
+    const t = unify(x, y, line), narrow = x.t === y.t ? x.t : t; return { t: narrow, c: `((${CT[narrow]})${f}_${CT[t]}(${x.c}, ${y.c}))` };
+  });
+  const asBits = (r, line) => convert(r, 'bits', line).c;
+  // name: [inputs, generator]
+  const BUILTIN = {
+    bit: [1, ([a], l) => { a = scalar(a, l); return a.k !== undefined ? K(1n << a.k, 'bits') : { t: 'bits', c: `(1ULL << ${a.c})` }; }],
+    count: [1, ([a], l) => ({ t: 'i32', c: `__builtin_popcountll(${asBits(a, l)})` })],
+    first: [1, ([a], l) => ({ t: 'i32', c: `__builtin_ctzll(${asBits(a, l)})` })],
+    last: [1, ([a], l) => ({ t: 'i32', c: `(63 ^ __builtin_clzll(${asBits(a, l)}))` })],
+    flip: [1, ([a], l) => ({ t: 'bits', c: `__builtin_bswap64(${asBits(a, l)})` })],
+    pext: [2, ([a, b], l) => ({ t: 'u64', c: `dr_pext(${asBits(a, l)}, ${asBits(b, l)})` })],
+    pdep: [2, ([a, b], l) => ({ t: 'bits', c: `dr_pdep(${scalar(a, l).c}, ${asBits(b, l)})` })],
+    mulhi: [2, ([a, b], l) => ({ t: 'u64', c: opt.web ? `dr_mulhi(${scalar(a, l).c}, ${scalar(b, l).c})` : `((uint64_t)(((unsigned __int128)${scalar(a, l).c} * ${scalar(b, l).c}) >> 64))` })],
+    prefetch: [1, ([a], l) => a.lv ? { t: 'void', c: `__builtin_prefetch(&${a.c})` } : fail('prefetch needs a stored value', l)],
+    min: [2, two('MIN')], max: [2, two('MAX')],
+    clamp: [3, (a, l) => lift(a, l, ([x, lo, hi]) => {
+      x = scalar(x, l); lo = scalar(lo, l); hi = scalar(hi, l);
+      // Work in the element's own width when the limits fit, so SIMD handles more numbers at once
+      const fits = r => r.k !== undefined && wrap(r.k, x.t) === r.k, t = CT[fits(lo) && fits(hi) ? x.t : unify(x, unify(lo, hi, l) === 'lit' ? lo : { t: unify(lo, hi, l) }, l)];
+      return { t: x.t, c: `((${CT[x.t]})MIN_${t}(MAX_${t}(${x.c}, ${lo.c}), ${hi.c}))` };
+    })],
+    abs: [1, (a, l) => lift(a, l, ([x]) => ({ t: promote(scalar(x, l).t), c: `__builtin_llabs(${rd(x).c})` }))],
+    sum: [1, ([a], l) => {
+      if (!isArr(a.t) || a.t.dims.length !== 1) fail('sum needs an array', l);
+      const t = promote(a.t.of), i = wide(`i${++uid}`);
+      return { t, c: `({ ${CT[t]} s${i} = 0;\nUNROLL\nfor (int ${i} = 0; ${i} < ${a.t.dims[0]}; ${i}++) s${i} += ${rd(elem(a, i)).c}; s${i}; })` };
+    }],
+    clock_ms: [0, () => ({ t: 'i64', c: 'dr_ms()' })],
+    read_line: [0, () => ({ t: 'text', c: 'dr_line()' })],
+    input_open: [0, () => ({ t: 'bool', c: '(!dr_eof)' })],
+    input_ready: [0, () => ({ t: 'bool', c: 'dr_ready()' })],
+    arg: [1, ([a], l) => ({ t: 'text', c: `dr_arg(${scalar(a, l).c})` })],
+    word: [2, ([a, b], l) => ({ t: 'text', c: `dr_word(${convert(a, 'text', l).c}, ${scalar(b, l).c})` })],
+    char: [2, ([a, b], l) => ({ t: 'i32', c: `((int32_t)${convert(a, 'text', l).c}[${scalar(b, l).c}])` })],
+    number: [1, ([a], l) => ({ t: 'i64', c: `((int64_t)atoll(${convert(a, 'text', l).c}))` })],
+    crash: [0, () => ({ t: 'void', c: '(fflush(stdout), exit(1))' })],
+    write_char: [1, ([a], l) => ({ t: 'void', c: `putchar(${scalar(a, l).c})` })],
+    say: [-1, (a, l) => print(a, l, '\\n')], write: [-1, (a, l) => print(a, l, '')],
+  };
+  function print(args, line, tail) {
+    const f = [], v = [];
+    for (let a of args) {
+      if (a.t === 'text') { f.push('%s'); v.push(a.c); continue; }
+      a = scalar(a, line);
+      if (enums.has(a.t)) { f.push('%s'); v.push(`dr_name(names_${a.t}, ${enums.get(a.t).length}, ${a.c})`); }
+      else if (a.t === 'bool') { f.push('%s'); v.push(`(${a.c} ? "yes" : "no")`); }
+      else if (a.t === 'bits') { f.push('0x%016llx'); v.push(`(unsigned long long)${a.c}`); }
+      else if (a.t === 'u64') { f.push('%llu'); v.push(`(unsigned long long)${a.c}`); }
+      else { f.push('%lld'); v.push(`(long long)${a.c}`); }
+    }
+    const c = `printf("${f.join('')}${tail}"${v.map(x => ', ' + x).join('')})`;
+    return { t: 'void', c: tail ? `(${c}, DR_FLUSH)` : c };
+  }
+
+  const inScope = env => { const l = []; for (let e = env; e; e = e.up) l.push(...e.v.keys()); return l; };
+  function lookup(id, env, file) {
+    for (let e = env; e; e = e.up) if (e.v.has(id)) return e.v.get(id);
+    // A file sees its own names and those of the files it uses, never the names of a file that uses it
+    const home = known.get(id)?.file;
+    if (file && home && home !== 'Drift' && home !== file && !USES.get(file)?.has(home)) return undefined;
+    return consts.get(id) ?? globals.get(id);
+  }
+  function ex(n, env) {
+    const { line } = n;
+    switch (n.k) {
+      case 'num': return K(n.v);
+      case 'tune': return opt.tune ? { t: 'i32', c: `dr_tune[${n.id}]` } : K(n.v);
+      case 'bool': return K(n.v ? 1n : 0n, 'bool');
+      case 'list': return fail('A list like [1, 2, 3] can only fill a table', line);
+      case 'str': if (n.parts) fail('Text with { } works only in say and write. To print a plain { write {{', line); return { t: 'text', c: JSON.stringify(n.v) };
+      case 'name': return lookup(n.id, env, line?.file) ?? (fns.has(n.id) ? fail(`"${n.id}" is a function. Call it with ( )`, line) : (names = inScope(env), unknown(n.id, line)));
+      case 'not': { const r = cond(ex(n.e, env), line); return r.k !== undefined ? K(r.k ? 0n : 1n, 'bool') : { t: 'bool', c: `(!${r.c})` }; }
+      case 'un': return lift([ex(n.e, env)], line, ([r]) => {
+        r = scalar(r, line); const t = promote(r.t);
+        return r.k !== undefined ? K(n.op === '-' ? -r.k : ~r.k, t) : { t, c: `(${n.op}${r.c})` };
+      });
+      case 'pick': {
+        const c = cond(ex(n.c, env), line);
+        if (c.k !== undefined) return ex(c.k ? n.a : n.b, env);
+        const a = ex(n.a, env), b = ex(n.b, env);
+        const x = rd(a), y = rd(b);
+        if (a.t === 'text' || a.t === 'bool') convert(b, a.t, line);
+        return { t: a.t === b.t && enums.has(a.t) ? a.t : a.t === 'text' || (a.t === 'bool' && b.t === 'bool') ? a.t : a.t === 'lit' && b.t === 'lit' ? 'lit' : unify(scalar(a, line), scalar(b, line), line), c: `(${c.c} ? ${x.c} : ${y.c})` };
+      }
+      case 'bin': {
+        if (n.op === 'and' || n.op === 'or') {
+          const a = cond(ex(n.a, env), line), and = n.op === 'and';
+          if (a.k !== undefined && (a.k === 1n) !== and) return a;
+          const b = cond(ex(n.b, env), line);
+          if (a.k !== undefined) return b;
+          return b.k !== undefined ? ((b.k === 1n) === and ? a : b) : { t: 'bool', c: `(${a.c} ${and ? '&&' : '||'} ${b.c})` };
+        }
+        return lift([ex(n.a, env), ex(n.b, env)], line, ([a, b]) => binop(n.op, a, b, line));
+      }
+      case 'width': { const r = ex(n.of, env); return isArr(r.t) ? K(BigInt(r.t.dims.at(-1))) : fail('"start" must be an array', line); }
+      case 'field': {
+        const r = ex(n.of, env);
+        if (!isStruct(r.t)) fail(`${tname(r.t)} has no fields`, line);
+        const t = structs.get(r.t.struct).get(n.id) ?? fail(`${r.t.struct} has no field "${n.id}"${closest(n.id, structs.get(r.t.struct).keys())}`, line);
+        return { ...r, t, c: `${r.c}.${n.id}` };
+      }
+      case 'index': {
+        const r = ex(n.of, env);
+        if (!isArr(r.t) || r.at) fail(`Can't index ${tname(r.t)}`, line);
+        if (n.at.length > r.t.dims.length) fail(`This has only ${r.t.dims.length} dimension(s)`, line);
+        const at = n.at.map((x, j) => {
+          const i = scalar(ex(x, env), line, 'as a position'), size = r.t.dims[j], by = r.t.by?.[j];
+          if (by && enums.has(i.t) && i.t !== by) fail(`This is looked up by ${by}, but got ${i.t}`, line);
+          if (i.k !== undefined && (i.k < 0n || i.k >= BigInt(size))) fail(`Position ${i.k} is outside 0 to ${size - 1}`, line);
+          return `[${opt.check && i.k === undefined ? `dr_at(${i.c}, ${size}, "${line.file}", ${line.n})` : i.c}]`;
+        });
+        const dims = r.t.dims.slice(n.at.length);
+        return { ...r, t: dims.length ? { of: r.t.of, dims, by: r.t.by?.slice(n.at.length) } : r.t.of, c: r.c + at.join('') };
+      }
+      case 'call': return call(n, env);
+    }
+  }
+  function call(n, env) {
+    const { line } = n, spec = n.f.k === 'index' ? n.f.at : [], f = n.f.k === 'index' ? n.f.of : n.f;
+    if (f.k !== 'name') fail('Only named functions can be called', line);
+    if (TYPES[f.id]) {
+      if (n.args.length !== 1) fail(`${f.id}(x) converts one value`, line);
+      const t = TYPES[f.id];
+      return lift([ex(n.args[0], env)], line, ([r]) => { r = scalar(r, line); return r.k !== undefined ? K(r.k, t) : { t, c: `((${CT[t]})${r.c})` }; });
+    }
+    if (BUILTIN[f.id]) {
+      const [arity, gen] = BUILTIN[f.id], args = (f.id === 'say' || f.id === 'write' ? n.args.flatMap(a => a.parts ?? [a]) : n.args).map(a => ex(a, env));
+      if (arity >= 0 && args.length !== arity) fail(`${f.id} takes ${arity} input(s), got ${args.length}`, line);
+      return gen(f.id === 'prefetch' ? args : args.map(rd), line);
+    }
+    const d = fns.get(f.id) ?? fail(`Unknown function "${f.id}"${closest(f.id, [...fns.keys(), ...Object.keys(BUILTIN)])}`, line);
+    if (spec.length !== d.cps.length) fail(`${f.id} takes ${d.cps.length} compile-time input(s) in [ ], got ${spec.length}`, line);
+    if (n.args.length !== d.ps.length) fail(`${f.id} takes ${d.ps.length} input(s), got ${n.args.length}`, line);
+    const chosen = spec.map((x, i) => {
+      const c = choices(d.cps[i], line), r = rd(ex(x, env));
+      if (enums.has(r.t) && c?.t && enums.has(c.t) && r.t !== c.t) fail(`${f.id} needs ${c.t} for "${d.cps[i].n}", got ${r.t}`, line);
+      if (r.k !== undefined) return { ks: [r.k] };
+      if (!c) fail(`"${d.cps[i].n}" must be known when compiling. Give it a range, like [${d.cps[i].n}: 0 to 3], to choose while running`, line);
+      return { ks: Array.from({ length: c.hi - c.lo + 1 }, (_, j) => BigInt(c.lo + j)), pick: scalar(r, line).c };
+    });
+    if (chosen.some(c => c.pick)) return choose(d, chosen, n, env);
+    const inst = instance(d, chosen.map(c => c.ks[0]), line);
+    return { t: inst.ret, c: `${inst.c}(${pass(inst, n, env).join(', ')})` };
+  }
+  // The value is only known while running: compile a copy for each possibility and jump to the right one
+  function choose(d, chosen, n, env) {
+    const { line } = n, u = ++uid, all = chosen.reduce((a, c) => a.flatMap(x => c.ks.map(k => [...x, k])), [[]]);
+    if (all.length > 64) fail(`This would compile ${all.length} copies of ${d.id}. 64 is the limit`, line);
+    const insts = all.map(ks => instance(d, ks, line)), args = pass(insts[0], n, env), ret = insts[0].ret;
+    const temps = args.map((a, i) => `__auto_type a${u}_${i} = ${a};`).join(' '), list = args.map((_, i) => `a${u}_${i}`).join(', ');
+    let sel = '0';
+    chosen.forEach(c => { if (c.pick) sel = `(${sel}) * ${c.ks.length} + (int)${c.pick} - ${c.ks[0]}`; });
+    const cases = insts.map((x, i) => `case ${i}: ${ret === 'void' ? '' : `r${u} = `}${x.c}(${list}); break;`).join(' ');
+    return { t: ret, c: `({ ${temps} ${ret === 'void' ? '' : cdecl(ret, `r${u}`) + ';'} switch (${sel}) { ${cases} default: ${opt.check ? 'dr_lost()' : '__builtin_unreachable()'}; } ${ret === 'void' ? '' : `r${u};`} })` };
+  }
+  // What values a compile-time input may take, or null for any number
+  function choices(c, line) {
+    if (c.from) return { lo: Number(kint(c.from, null, 'A limit')), hi: Number(kint(c.to, null, 'A limit')) };
+    if (!c.type || (c.type.k === 'name' && c.type.id === 'int')) return null;
+    if (c.type.k === 'name' && c.type.id === 'bool') return { lo: 0, hi: 1, t: 'bool' };
+    if (c.type.k === 'name' && enums.has(c.type.id)) return { lo: 0, hi: enums.get(c.type.id).length - 1, t: c.type.id };
+    return fail(`"${c.n}" needs int, bool, an enum, or a range like 0 to 3`, line);
+  }
+  function pass(inst, n, env) {
+    const { line } = n, f = { id: inst.d.id };
+    return n.args.map((a, i) => { const p = inst.ps[i], r = ex(a, env); return hand(p, r, f, line); });
+  }
+  const hand = (p, r, f, line) => {
+    if (!p.ref) return `(${CT[p.t]})${convert(r, p.t, line).c}`.replace(/^\(const char\*\)/, '');
+    if (!sameT(p.t, r.t)) fail(`${f.id} needs ${tname(p.t)} for "${p.n}", got ${tname(r.t)}`, line);
+    if (!r.lv || r.shared) fail(`Store this ${tname(r.t)} in a variable before passing it`, line);
+    if (p.mut && !r.mut) fail(`${f.id} changes "${p.n}", but this one is read-only here. Mark it "var"`, line);
+    return `&${r.c}`;
+  };
+  // One compiled copy per set of compile-time inputs
+  function instance(d, ks, line) {
+    const key = [d.id, ...ks].join('|');
+    if (done.has(key)) return done.get(key);
+    if (done.size > 4000) fail(`${d.id} makes endless compile-time copies of itself`, line);
+    const env = { v: new Map(d.cps.map((c, i) => {
+      const r = choices(c, line);
+      if (r && (ks[i] < BigInt(r.lo) || ks[i] > BigInt(r.hi))) fail(`${d.id} needs "${c.n}" from ${r.lo} to ${r.hi}, got ${ks[i]}`, line);
+      return [c.n, K(ks[i], r?.t ?? 'lit')];
+    })), up: null };
+    const inst = { d, env, c: 'f_' + [d.id, ...ks.map(k => String(k).replace('-', 'm'))].join('_'), ret: d.ret ? typeOf(d.ret, env) : 'void' };
+    if (isArr(inst.ret)) fail("Functions can't return arrays. Take a var input instead", d.line);
+    inst.ps = d.ps.map(p => { const t = typeOf(p.t, env), ref = isArr(t) || isStruct(t) || p.mut; return { ...p, t, ref }; });
+    const sig = inst.ps.map(p => p.ref ? `${p.mut ? '' : 'const '}${cdecl(p.t, `(*${p.n}_)`)}` : cdecl(p.t, p.n + '_')).join(', ') || 'void';
+    inst.sig = `static ${inst.ret === 'void' ? 'void' : cdecl(inst.ret, '')} ${inst.c}(${sig})`;
+    protos.push(inst.sig + ';');
+    done.set(key, inst); queue.push(inst);
+    return inst;
+  }
+
+  function store(to, op, r, line) {
+    const put = (dst, src) => dst.shared ? `__atomic_store_n(&${dst.c}, ${src.c}, __ATOMIC_RELAXED);` : `${dst.c} = ${src.c};`;
+    if (isArr(to.t)) {
+      const i = `i${++uid}`;
+      if (to.t.dims.length > 1) { if (op) fail('Update one row at a time', line);
+        if (isInt(r.t) && isInt(to.t.of)) return `for (int ${i} = 0; ${i} < ${to.t.dims.reduce((a, b) => a * b)}; ${i}++) ((${CT[to.t.of]}*)${to.c})[${i}] = ${convert(r, to.t.of, line).c};`;
+        convert(r, to.t, line); return `memcpy(${to.c}, ${r.c}, sizeof(${to.c}));`; }
+      const cur = elem(to, i), val = elem(r, i);
+      if (isArr(r.t) && (r.t.dims.length !== 1 || r.t.dims[0] !== to.t.dims[0])) fail(`Sizes differ: ${tname(r.t)} into ${tname(to.t)}`, line);
+      if (isStruct(to.t.of)) { convert(val, to.t.of, line); return `for (int ${i} = 0; ${i} < ${to.t.dims[0]}; ${i}++) ${cur.c} = ${val.c};`; }
+      if (r.at) wide(i);
+      return `\nUNROLL\nfor (int ${i} = 0; ${i} < ${to.t.dims[0]}; ${i}++) ${put(cur, convert(op ? binop(op, cur, val, line) : val, to.t.of, line))}`;
+    }
+    if (isStruct(to.t) && to.shared) fail('Write shared structs one field at a time', line);
+    if (to.shared && op && isInt(r.t)) { // a real atomic update, so threads never lose each other's changes
+      const v = binop(op, { t: to.t, c: '0' }, r, line);
+      return `__atomic_fetch_${{ '+': 'add', '-': 'sub', '|': 'or', '&': 'and', '^': 'xor' }[op]}(&${to.c}, ${(convert(v, to.t, line), rd(r).c)}, __ATOMIC_RELAXED);`;
+    }
+    return put(to, convert(op ? binop(op, to, r, line) : r, to.t, line));
+  }
+  const isYes = c => c.k === 'bool' && c.v;
+  const returns = b => b.some(s => s.k === 'return' || (s.k === 'if' && s.no.length && returns(s.yes) && returns(s.no)) || (s.k === 'when' && (s.no || s.full) && s.cases.every(c => returns(c.body)) && (!s.no || returns(s.no))) || (s.k === 'while' && isYes(s.c)) || (s.k === 'if' && isYes(s.c) && returns(s.yes)));
+  const local = (env, id, t, line) => {
+    if (env.v.has(id)) fail(`"${id}" already exists in this block`, line);
+    const c = `${id}_${++uid}`; env.v.set(id, { t, c, lv: true, mut: true });
+    return `${isArr(t) ? '_Alignas(64) ' : ''}${cdecl(t, c)}`;
+  };
+
+  const broken = new Set();
+  let names = [];
+  const unknown = (id, line) => { if (broken.has(id)) { const e = new DriftError(''); e.silent = true; throw e; } fail(`Unknown name "${id}"${closest(id, [...names, ...consts.keys(), ...globals.keys(), ...fns.keys(), ...Object.keys(BUILTIN)])}`, line); };
+  const body = (b, env) => { const e = { v: new Map(), up: env }; return b.map(s => {
+    try { return st(s, e); } catch (x) {
+      if (s.k === 'set' && s.to.k === 'name' || s.k === 'var' || s.k === 'const') broken.add(s.id ?? s.to.id); // don't complain again about names this line would have made
+      if (!(x.silent)) note(x);
+      return '';
+    }
+  }).join('\n'); };
+  function st(s, env) {
+    const { line } = s;
+    switch (s.k) {
+      case 'expr': return ex(s.e, env).c + ';';
+      case 'const': { const r = ex(s.e, env); if (r.k === undefined) fail('A const must be known when compiling. Use an arrow for other values', line); env.v.set(s.id, r); return ''; }
+      case 'var': return `${local(env, s.id, typeOf(s.t, env), line)}${s.raw ? '' : ' = {0}'};`; // zeroed unless raw
+      case 'when': {
+        const r = rd(ex(s.e, env)), u = `w${++uid}`, seen = new Set();
+        if (r.t !== 'text' && !isInt(r.t)) fail(`"when" needs a number, enum or text, got ${tname(r.t)}`, line);
+        const v = r.k !== undefined ? r : { t: r.t === 'lit' ? 'i32' : r.t, c: u };
+        let out = r.k !== undefined ? '' : `const ${r.t === 'text' ? 'char *' : CT[v.t]} ${u} = ${r.c};\n`, tests = [];
+        for (const c of s.cases) {
+          let any = null;
+          for (const x of c.vs) {
+            const y = ex(x, env);
+            if (y.k !== undefined) { if (seen.has(y.k)) fail('This value was already handled above', c.line); seen.add(y.k); }
+            const t = binop('==', v, y, c.line);
+            any = any === null ? t : any.k === 1n || t.k === 1n ? K(1n, 'bool') : any.k === 0n ? t : t.k === 0n ? any : { t: 'bool', c: `(${any.c} || ${t.c})` };
+          }
+          tests.push([any, c.body]);
+        }
+        if (enums.has(r.t)) {
+          const miss = enums.get(r.t).filter((_, i) => !seen.has(BigInt(i)));
+          if (miss.length && !s.no) fail(`This "when" forgets ${miss.join(', ')}. Handle ${miss.length > 1 ? 'them' : 'it'}, or add "else"`, line);
+          s.full = !miss.length;
+        }
+        let chain = s.no ? `{\n${body(s.no, env)}\n}` : '{ }';
+        for (const [t, b] of tests.reverse()) chain = t.k === 0n ? chain : t.k === 1n ? `{\n${body(b, env)}\n}` : `if (${t.c}) {\n${body(b, env)}\n} else ${chain}`;
+        return `{\n${out}${chain}\n}`;
+      }
+      case 'set': {
+        const r = ex(s.e, env);
+        if (s.to.k === 'name' && (s.t || !lookup(s.to.id, env, line?.file))) {
+          if (s.op) unknown(s.to.id, line);
+          let t = s.t ? typeOf(s.t, env) : r.t;
+          if (t === 'lit') t = r.k === undefined ? 'i32' : BigInt.asIntN(32, r.k) === r.k ? 'i32' : 'i64';
+          if (t === 'void') fail('This function returns nothing to store', line);
+          if (isArr(t)) { const dcl = local(env, s.to.id, t, line); return `${dcl}; ${store(env.v.get(s.to.id), '', r, line)}`; }
+          const v = convert(r, t, line).c;
+          return `${local(env, s.to.id, t, line)} = ${v};`;
+        }
+        const to = ex(s.to, env);
+        if (!to.lv) fail("Can't store here", line);
+        if (!to.mut) fail('This is read-only. Mark the input "var" to change it', line);
+        return store(to, s.op, r, line);
+      }
+      case 'if': {
+        const c = cond(ex(s.c, env), line);
+        if (c.k !== undefined) return `{\n${body(c.k ? s.yes : s.no, env)}\n}`;
+        return `if (${c.c}) {\n${body(s.yes, env)}\n}${s.no.length ? ` else {\n${body(s.no, env)}\n}` : ''}`;
+      }
+      case 'while': return `while (${cond(ex(s.c, env), line).c}) {\n${body(s.body, env)}\n}`;
+      case 'each': {
+        const e = { v: new Map(), up: env }, i = `${s.id}_${++uid}`;
+        if (s.from.k === 'name' && enums.has(s.from.id) && !s.to) { s = { ...s, from: { k: 'num', v: 0n, line }, to: { k: 'num', v: BigInt(enums.get(s.from.id).length), line }, open: true, by: s.from.id }; }
+        const a = rd(ex(s.from, env));
+        e.v.set(s.id, { t: s.by ?? (enums.has(a.t) && s.to ? a.t : 'i32'), c: i, lv: true, mut: false });
+        if (!s.to) {
+          if (a.t !== 'bits') fail(`each needs bits or a range like 0 upto n, got ${tname(a.t)}`, line);
+          return `for (uint64_t b${i} = ${a.c}; b${i}; b${i} &= b${i} - 1) {\nconst int32_t ${i} = __builtin_ctzll(b${i});\n${body(s.body, e)}\n}`;
+        }
+        const b = scalar(ex(s.to, env), line);
+        return `for (int32_t ${i} = ${scalar(a, line).c}, n${i} = ${b.c}; ${i} ${s.open ? '<' : '<='} n${i}; ${i}++) {\n${body(s.body, e)}\n}`;
+      }
+      case 'return':
+        if (!s.e) { if (fn.ret !== 'void') fail('This function must return a value', line); return 'return;'; }
+        if (fn.ret === 'void') fail('Add a result type to this function, like fn f(): int', line);
+        return `return ${convert(ex(s.e, env), fn.ret, line).c};`;
+      case 'stop': return 'break;';
+      case 'skip': return 'continue;';
+      case 'parallel': {
+        usesPar = true;
+        const d = fns.get(s.f) ?? fail(`Unknown function "${s.f}"`, line), i = instance(d, s.spec.map(x => kint(x, env, 'An input in [ ]')), line);
+        if (i.ps.length !== 1 || i.ps[0].t !== 'i32' || i.ret !== 'void') fail(`parallel needs a function like fn ${s.f}(id: int)`, line);
+        return `dr_parallel(${scalar(ex(s.n, env), line).c}, ${i.c});`;
+      }
+    }
+  }
+
+  if (searches.length) HOW.forEach((h, i) => { known.set(h, { file: 'Drift', n: 0 }); consts.set(h, K(BigInt(i))); });
+  for (const d of decls) if (d.k === 'fn') { define(d.id, d.line); fns.set(d.id, d); }
+  stopIfWrong();
+  for (const d of decls) try {
+    const { line } = d;
+    if (d.k === 'const') { define(d.id, line); const v = kint(d.e, null, 'A const'); consts.set(d.id, K(v, d.t ? typeOf(d.t, null) : 'lit')); }
+    if (d.k === 'enum') {
+      if (d.id) { define(d.id, line); enums.set(d.id, d.ids); TYPES[d.id] = d.id; CT[d.id] = 'uint8_t'; BITS[d.id] = 8; heads.push(`static const char *const names_${d.id}[] = { ${d.ids.map(x => `"${x}"`).join(', ')} };`); }
+      if (d.ids.length > 256) fail('An enum holds at most 256 names', line);
+      d.ids.forEach((id, i) => { define(id, line); consts.set(id, K(BigInt(i), d.id ?? 'lit')); });
+    }
+    if (d.k === 'struct') {
+      define(d.id, line);
+      const f = new Map(d.fields.map(([n, t]) => [n, typeOf(t, null)]));
+      structs.set(d.id, f);
+      heads.push(`typedef struct {\n${[...f].map(([n, t]) => cdecl(t, n) + ';').join('\n')}\n} ${d.id};`);
+      if (d.size) heads.push(`_Static_assert(sizeof(${d.id}) == ${kint(d.size, null, 'A struct size')}, "${line.file}:${line.n}: struct ${d.id} is not the size you asked for");`);
+    }
+    if (d.k === 'global' || d.k === 'table') {
+      define(d.id, line);
+      const base = typeOf(d.t, null), t = d.k === 'table' ? arrOf(base, d.ps.map(p => sizeBy(p[1], null, 'A table size'))) : base;
+      if (d.k === 'table' && isArr(base)) fail('A table holds single values', line);
+      if (d.file) { // the file's bytes become part of the program
+        const file = path.join(d.dir, d.file), want = sizeOf(t);
+        if (!fs.existsSync(file)) fail(`Can't find the file "${d.file}"`, line);
+        const raw = fs.readFileSync(file);
+        if (raw.length !== want) fail(`"${d.file}" has ${raw.length} bytes, but ${tname(t)} needs ${want}`, line);
+        if (opt.web) { heads.push(`static const ${cdecl(t, `g_${d.id}`)} = __data(${opt.web.push(raw) - 1});`); globals.set(d.id, { t, c: `g_${d.id}`, lv: true, mut: false }); continue; }
+        const all = Buffer.concat([raw, Buffer.alloc((8 - want % 8) % 8)]), w = [];
+        for (let i = 0; i < all.length; i += 8) w.push(`0x${all.readBigUInt64LE(i).toString(16)}ULL`);
+        heads.push(`static const _Alignas(64) union { uint64_t raw[${w.length}]; ${cdecl(t, 'v')}; } g_${d.id} = { { ${w.join(',')} } };`);
+        globals.set(d.id, { t, c: `g_${d.id}.v`, lv: true, mut: false });
+        continue;
+      }
+      if (d.k === 'table' && d.e.k === 'list') { // a written-out table
+        const read = (e, dims) => {
+          if (!dims.length) return [convert(ex(e, null), base, e.line ?? line)];
+          if (e.k !== 'list') fail('This table needs a list for each row', e.line ?? line);
+          if (e.xs.length !== dims[0]) fail(`This list has ${e.xs.length} values, but ${dims[0]} are needed`, e.line);
+          return e.xs.flatMap(x => read(x, dims.slice(1)));
+        };
+        const vs = read(d.e, t.dims), fixed = vs.every(v => v.k !== undefined);
+        globals.set(d.id, { t, c: `g_${d.id}`, lv: true, mut: false });
+        heads.push(`static ${fixed ? 'const ' : ''}_Alignas(64) ${cdecl(t, `g_${d.id}`)}${fixed ? ` = { ${vs.map(v => v.c).join(', ')} }` : ''};`);
+        d.filled = fixed ? [] : vs;
+        continue;
+      }
+      const c = `g_${d.id}`, big = isArr(t) && t.dims.reduce((a, b) => a * b, 1) >= 1 << 18;
+      globals.set(d.id, { t, c, lv: true, mut: d.k === 'global', shared: d.kind === 'shared' });
+      heads.push(`static ${d.kind === 'own' ? '_Thread_local ' : ''}_Alignas(${big && d.kind !== 'own' ? 'DR_BIG' : isArr(t) || isStruct(t) ? 64 : 8}) ${cdecl(t, c)}${d.k === 'global' && d.e ? ` = ${num(kint(d.e, null, 'A starting value'))}` : ''};`);
+      if (big && d.kind !== 'own') init.push(`dr_huge(${c}, sizeof(${c}));`);
+    }
+  } catch (e) { note(e); }
+  stopIfWrong();
+  fn = { ret: 'void' };
+  for (const d of decls) try {
+    if (d.filled) { d.filled.forEach((v, i) => init.push(`((${CT[globals.get(d.id).t.of]}*)g_${d.id})[${i}] = ${v.c};`)); continue; }
+    if (d.k === 'table') {
+      const env = { v: new Map(), up: null }, g = globals.get(d.id), is = [];
+      d.ps.forEach(([n], j) => { const i = `t${++uid}`; is.push([i, g.t.dims[j]]); env.v.set(n, { t: g.t.by[j] ?? 'i32', c: i, lv: true }); });
+      const v = convert(ex(d.e, env), g.t.of, d.line);
+      init.push(`${is.map(([i, n]) => `for (int32_t ${i} = 0; ${i} < ${n}; ${i}++)`).join(' ')} ${g.c}${is.map(([i]) => `[${i}]`).join('')} = ${v.c};`);
+    }
+    if (d.k === 'startup') init.push(`{\n${body(d.body, null)}\n}`);
+  } catch (e) { if (!e.silent) note(e); }
+  stopIfWrong();
+  if (!fns.has('main')) throw new DriftError(`${FILE}: add fn main() as the starting point`);
+  const main = instance(fns.get('main'), [], fns.get('main').line);
+  if (main.ps.length || main.ret !== 'void') fail('main takes no inputs and returns nothing', main.d.line);
+  // Check every function, even ones nobody calls (those with [ ] inputs need a caller)
+  for (const d of fns.values()) if (!d.cps.length) try { instance(d, [], d.line); } catch (e) { note(e); }
+  while (queue.length) {
+    const i = queue.shift(), env = { v: new Map(), up: i.env };
+    i.ps.forEach(p => env.v.set(p.n, { t: p.t, c: p.ref ? `(*${p.n}_)` : `${p.n}_`, lv: true, mut: p.mut || !p.ref }));
+    fn = i;
+    const code = body(i.d.body, env);
+    if (i.ret !== 'void' && !returns(i.d.body)) try { fail(`${i.d.id.split('__').pop()} can reach its end without returning a value`, i.d.line); } catch (e) { note(e); }
+    bodies.push(`${i.sig} {\n${code}\n}`);
+  }
+  stopIfWrong();
+  if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${main.c}();\n}`].join('\n');
+  return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ...protos, ...bodies,
+    `int main(int argc, char **argv) {\ndr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${init.join('\n')}\n${main.c}();\nreturn 0;\n}`].join('\n');
+}
+
+const RUNTIME = `#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#include <conio.h>
+#undef min
+#undef max
+#define read _read
+#define DR_BIG 64
+#define DR_FLUSH fflush(stdout)
+#elif defined(__wasm__)
+#include <unistd.h>
+#define DR_BIG 64
+#define DR_FLUSH (void)0
+#else
+#include <poll.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#define DR_FLUSH (void)0
+#ifdef __APPLE__
+#define DR_BIG 64
+#else
+#define DR_BIG 2097152
+#endif
+#endif
+#ifdef __clang__
+#define UNROLL
+#else
+#define UNROLL _Pragma("GCC unroll 4")
+#endif
+#ifdef __BMI2__
+#include <immintrin.h>
+#define dr_pext(a, m) _pext_u64(a, m)
+#define dr_pdep(a, m) _pdep_u64(a, m)
+#else
+static uint64_t dr_pext(uint64_t a, uint64_t m) { uint64_t r = 0; for (uint64_t b = 1; m; b <<= 1, m &= m - 1) if (a & m & -m) r |= b; return r; }
+static uint64_t dr_pdep(uint64_t a, uint64_t m) { uint64_t r = 0; for (uint64_t b = 1; m; b <<= 1, m &= m - 1) if (a & b) r |= m & -m; return r; }
+#endif
+#define MM(T) static inline __attribute__((unused)) T MIN_##T(T a, T b) { return a < b ? a : b; } static inline __attribute__((unused)) T MAX_##T(T a, T b) { return a > b ? a : b; }
+MM(int8_t) MM(uint8_t) MM(int16_t) MM(uint16_t) MM(int32_t) MM(uint32_t) MM(int64_t) MM(uint64_t)
+static int dr_argc; static char **dr_argv; static bool dr_eof;
+static inline __attribute__((unused)) int64_t dr_at(int64_t i, int64_t n, const char *f, int l) { if (i < 0 || i >= n) { fflush(stdout); fprintf(stderr, "%s:%d: position %lld is outside 0 to %lld\\n", f, l, (long long)i, (long long)n - 1); exit(1); } return i; }
+static inline __attribute__((unused)) const char *dr_name(const char *const *l, int n, int i) { return i < n ? l[i] : "?"; }
+static inline __attribute__((unused)) void dr_lost(void) { fflush(stdout); fprintf(stderr, "A value in [ ] is outside its range\\n"); exit(1); }
+static __attribute__((unused)) const char *dr_arg(int i) { return i + 1 < dr_argc ? dr_argv[i + 1] : ""; }
+static __attribute__((unused)) int64_t dr_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
+/* Unbuffered reads, so dr_ready sees everything that is still waiting */
+static __attribute__((unused)) const char *dr_line(void) { static char b[1 << 16]; int n = 0; char c; for (;;) { if (read(0, &c, 1) <= 0) { dr_eof = true; break; } if (c == '\\n') break; if (c != '\\r' && n < (int)sizeof b - 1) b[n++] = c; } b[n] = 0; return b; }
+#ifdef _WIN32
+static __attribute__((unused)) bool dr_ready(void) { DWORD n = 0; HANDLE h = GetStdHandle(STD_INPUT_HANDLE); if (dr_eof) return false; if (PeekNamedPipe(h, 0, 0, 0, &n, 0)) return n > 0; return GetFileType(h) == FILE_TYPE_CHAR ? _kbhit() : true; }
+#elif defined(__wasm__)
+static __attribute__((unused)) bool dr_ready(void) { return false; }
+#else
+static __attribute__((unused)) bool dr_ready(void) { struct pollfd p = { 0, POLLIN, 0 }; return !dr_eof && poll(&p, 1, 0) > 0; }
+#endif
+static __attribute__((unused)) const char *dr_word(const char *s, int i) { static _Thread_local char b[16][128]; static _Thread_local int k; char *o = b[k = (k + 1) & 15]; for (;;) { while (*s == ' ' || *s == '\\t') s++; if (!i--) break; while (*s && *s != ' ' && *s != '\\t') s++; } int n = 0; while (*s && *s != ' ' && *s != '\\t' && n < 127) o[n++] = *s++; o[n] = 0; return o; }
+static __attribute__((unused)) void dr_huge(void *p, size_t n) {
+#ifdef MADV_HUGEPAGE
+  madvise(p, n, MADV_HUGEPAGE);
+#endif
+}`;
+const PARALLEL = `#ifdef __wasm__
+static void dr_parallel(int n, void (*f)(int32_t)) { for (int i = 0; i < (n < 1 ? 1 : n); i++) f(i); }
+#else
+#include <pthread.h>
+typedef struct { void (*f)(int32_t); int32_t i; } dr_job;
+static void *dr_go(void *p) { dr_job *j = p; j->f(j->i); return 0; }
+static void dr_parallel(int n, void (*f)(int32_t)) {
+  if (n < 1) n = 1; if (n > 1024) n = 1024;
+  pthread_t t[n]; dr_job j[n]; bool ok[n]; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64 << 20);
+  for (int i = 1; i < n; i++) { j[i] = (dr_job){ f, i }; ok[i] = !pthread_create(&t[i], &a, dr_go, &j[i]); }
+  f(0);
+  for (int i = 1; i < n; i++) if (ok[i]) pthread_join(t[i], 0);
+}
+#endif`;
+
+// ------------------------------------------------------------ command line
+function build(src, out, o) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drift-')), c = path.join(dir, 'out.c');
+  FILE = path.basename(src);
+  fs.writeFileSync(c, compile(load(src), o));
+  const cc = o.cc || ['gcc', 'clang', 'cc'].find(x => !spawnSync(x, ['--version']).error);
+  if (!cc) throw new DriftError('Install gcc or clang first: driftc uses it to make the final program');
+  const [exe, ...pre] = cc.split(' ');
+  const clang = /clang/i.test(spawnSync(exe, [...pre, '--version'], { encoding: 'utf8' }).stdout ?? '');
+  const windows = /mingw|windows/.test(cc) || (process.platform === 'win32' && !/target/.test(cc)), arch = o.arch || (/target|mingw/.test(cc) ? 'none' : 'native');
+  const arm = process.arch === 'arm64' && arch === 'native', x86 = arch === 'native' ? process.arch === 'x64' : /x86/.test(arch);
+  if (windows && !out.endsWith('.exe')) out += '.exe';
+  const flags = [...(o.check ? ['-O1', '-g', '-ftrivial-auto-var-init=pattern', ...(windows ? [] : ['-fsanitize=undefined', '-fno-sanitize-recover=undefined'])] : ['-O3', '-fomit-frame-pointer']),
+    ...(arch === 'none' ? [] : [`${arm ? '-mcpu' : '-march'}=${arch}`]), '-std=gnu11', '-fwrapv', '-w', ...(x86 && !o.check && o.simd ? ['-mprefer-vector-width=512'] : []),
+    // Windows gives functions a 16-byte aligned stack only, so aligned vector moves would crash there
+    ...(windows ? ['-static', '-Wl,--stack,67108864', ...(clang ? [] : ['-Wa,-muse-unaligned-vector-move'])] : [])];
+  const wasm = /wasm/.test(cc);
+  if (wasm) flags.push('-msimd128', '-s', '-Wl,-z,stack-size=8388608');
+  const go = extra => { const r = spawnSync(exe, [...pre, ...flags, ...extra, c, '-o', out, ...(wasm ? [] : ['-lpthread'])], { encoding: 'utf8' }); if (r.status !== 0) throw new DriftError(r.stderr || `Can't run ${cc}`); };
+  if (o.pgo !== undefined) {
+    const prof = path.join(dir, 'prof');
+    go([`-fprofile-generate=${prof}`, '-fprofile-update=atomic']);
+    const t = spawnSync(path.resolve(out), o.pgo.split(' ').filter(Boolean), { input: '', stdio: ['pipe', 'ignore', 'inherit'] });
+    if (t.status) throw new DriftError('The training run failed');
+    if (clang) {
+      const onMac = process.platform === 'darwin', m = spawnSync(onMac ? 'xcrun' : 'llvm-profdata', [...(onMac ? ['llvm-profdata'] : []), 'merge', '-o', prof + '.data', prof]);
+      if (m.error || m.status) throw new DriftError('--pgo with clang needs llvm-profdata');
+      go([`-fprofile-use=${prof}.data`]);
+    } else go([`-fprofile-use=${prof}`, '-fprofile-partial-training', '-Wno-missing-profile']);
+  } else go([]);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return path.resolve(out);
+}
+const USAGE = `Drift 2
+  driftc build FILE [-o NAME]     make a program       --pgo "ARGS" train it   --check find mistakes
+  driftc run FILE [ARGS]          make it and run it   --cc NAME   --arch NAME
+  driftc c FILE                   print the C code
+  driftc match A B                play two engines     --nodes 5000 | --ms 100   --games 400   --threads 2
+                                  A and B are programs, or .drift files to build
+  driftc tune FILE                improve every "tune" number by self-play   --minutes 10   --nodes 5000   --write
+  driftc test                     run the test suite`;
+async function cli([cmd, src, ...rest]) {
+  const o = {}, args = [];
+  const VALUE = ['pgo', 'cc', 'arch', 'nodes', 'ms', 'games', 'minutes', 'threads', 'seed'], SWITCH = ['check', 'write'];
+  let out;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i], w = a.slice(2);
+    if (a === '-o') out = rest[++i];
+    else if (a.startsWith('--') && SWITCH.includes(w)) o[w] = true;
+    else if (a.startsWith('--') && VALUE.includes(w)) o[w] = rest[++i] ?? '';
+    else args.push(a);
+  }
+  const temp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'drift-')), 'program');
+  if (cmd === 'test') return require('./tests/run.js');
+  if (!src || !['build', 'run', 'c', 'match', 'tune'].includes(cmd)) { console.log(USAGE); process.exit(1); }
+  if (cmd === 'c') { FILE = path.basename(src); console.log(compile(load(src), o)); }
+  if (cmd === 'build') build(src, out ?? path.basename(src, '.drift'), o);
+  if (cmd === 'run') process.exit(spawnSync(build(src, temp(), o), args, { stdio: 'inherit' }).status ?? 1);
+  if (cmd === 'match') {
+    const ready = f => f.endsWith('.drift') ? build(f, temp(), o) : f;
+    if (!args[0]) throw new DriftError('match needs two engines');
+    await require('./match.js').match(ready(src), ready(args[0]), o);
+  }
+  if (cmd === 'tune') {
+    TUNES.length = 0;
+    const exe = build(src, temp(), { ...o, tune: true });
+    if (!TUNES.length) throw new DriftError('Mark a number first, like: tune 85 or tune 85 in 40 to 150');
+    await require('./match.js').tune(exe, TUNES, o);
+  }
+}
+const compileFile = (src, o = {}) => { ERRORS.length = TUNES.length = 0; FILE = path.basename(src); return compile(load(src), o); };
+module.exports = { compile, load, build, compileFile, DriftError };
+if (require.main === module) cli(process.argv.slice(2)).catch(e => { if (!(e instanceof DriftError)) throw e; console.error(e.message); process.exit(1); });
