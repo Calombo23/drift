@@ -1,4 +1,4 @@
-# Runs the whole test suite on real Linux, Windows and Mac machines each time the project changes.
+# Runs the whole test suite on real Linux and Windows machines each time the project changes.
 # GitHub does this by itself once the project is there: see the Actions tab.
 name: Tests
 on: [push, pull_request, workflow_dispatch]
@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]   # the last two: Apple Silicon and Intel
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]   # Macs are in mac.yml
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
