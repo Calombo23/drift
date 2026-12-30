@@ -347,6 +347,20 @@ How it got stronger on 30 December 2026, each step measured with `match` at 5000
 
 Tried and left out, because they didn't clearly help: scoring moves by the move before, reducing by history, and a deeper null move.
 
+More ways of cutting bad moves, tried later the same day against the engine as it is now. None was kept:
+
+| Idea | Elo | Likely range | Games |
+|---|---|---|---|
+| Drop quiet moves that kept failing before | -9 | -16 to -1 | 202 |
+| Drop late moves sooner when the position isn't improving (44% fewer positions at the same depth) | -8 | -16 to 0 | 2672 |
+| Give up early on branches that are far behind | -49 | -68 to -31 | 582 |
+| Look less deeply at losing captures | -2 | -15 to +11 | 1200 |
+| Use the pruning rules at greater depth | +4 | -6 to +15 | 1200 |
+| Look less deeply away from the main line | -5 | -18 to +7 | 1200 |
+| Look deeper where one move is much better than the rest (singular extension) | +1 | -7 to +9 | 2600 |
+
+The second looked like +9 after 1200 games and the last like +17 after 600. Longer matches with new openings showed both were luck.
+
 These don't simply add up: beating your own older versions overstates progress, and matches that stop early lean high. At 50 ms per move, the engine scored 68.1% over 202 games against the version from after the first tuning: +131 Elo, likely +102 to +163.
 
 Against Stockfish 19 (the "lite" WebAssembly build, one thread, 0.1 s per move):
