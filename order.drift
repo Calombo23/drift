@@ -1,0 +1,94 @@
+# Move ordering: trying the best moves first makes pruning far more powerful.
+# In a search block:
+#
+#   order m
+#     return order_score(b, m, ply)
+#   end
+#   learn m
+#     order_learn(b, m, good, refuter, depth, ply)
+#   end
+#   reduce m                              # look at late, quiet moves less deeply
+#     return if checked then 0 else order_late(b, m, depth, nth, ply)
+#   end
+#   begin
+#     order_begin()
+#   end
+#
+# It learns while it searches: moves that refute others are tried earlier next time.
+use "chess.drift"
+
+table ORDER_VALUE[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
+own var order_killer: u16[128, 2]       # the last two quiet moves that refuted something, for each ply
+own var order_history: i32[Side, 64, 64] # how often each quiet move worked
+
+# Captures, promotions and en passant
+fn order_noisy(b: Board, m: int): bool = b.at[m >> 6 & 63] != NONE or m >> 12 >= 8 or m >> 12 == EN_PASSANT
+fn order_is_killer(m: int, ply: int): bool = m == order_killer[ply, 0] or m == order_killer[ply, 1]
+
+# Higher is tried first: winning captures, moves that worked before, other quiet moves, losing captures (below 0)
+fn order_score(b: Board, m: int, ply: int): int
+  if order_noisy(b, m)
+    m >> 12 -> flag
+    (if wins(b, m, 0) then 1 << 24 else -(1 << 24)) -> base
+    return base + ORDER_VALUE[b.at[m >> 6 & 63]] * 64 - ORDER_VALUE[b.at[m & 63]] + (if flag >= 8 then ORDER_VALUE[Piece(flag - 8)] * 64 else 0)
+  end
+  if m == order_killer[ply, 0] then return (1 << 23) + 1
+  if m == order_killer[ply, 1] then return 1 << 23
+  return order_history[b.turn, m & 63, m >> 6 & 63]
+end
+
+fn order_learn(b: Board, m: int, good: bool, refuter: int, depth: int, ply: int)
+  if order_noisy(b, refuter) or order_noisy(b, m) then return
+  min(depth * depth, 400) -> bonus
+  b.turn -> us
+  order_history[us, m & 63, m >> 6 & 63] -> h
+  if good
+    if m != order_killer[ply, 0]
+      order_killer[ply, 0] -> order_killer[ply, 1]
+      m -> order_killer[ply, 0]
+    end
+    bonus * 32 - h * bonus / 512 ->+ order_history[us, m & 63, m >> 6 & 63]
+  else
+    bonus * 32 + h * bonus / 512 ->- order_history[us, m & 63, m >> 6 & 63]
+  end
+end
+
+table ORDER_REDUCE[d: 64, n: 64]: int = order_reduction(d, n)
+fn order_reduction(d: int, n: int): int
+  if d < 3 or n < 3 then return 0
+  return (last(bits(d)) * 10 + (d & 7)) * (last(bits(n)) * 10 + (n & 7)) / (tune 357 in 200 to 1200) + 1
+end
+
+# How many plies less to search move number `nth`
+fn order_late(b: Board, m: int, depth: int, nth: int, ply: int): int
+  if order_noisy(b, m) then return 0
+  return ORDER_REDUCE[min(depth, 63), min(nth, 63)] - (if order_is_killer(m, ply) then 1 else 0)
+end
+
+# Before each search. What it learnt about quiet moves is kept from move to move.
+fn order_begin()
+  0 -> order_killer
+end
+
+# Before a new game
+fn order_forget()
+  0 -> order_killer
+  0 -> order_history
+end
+
+# ---- for your own loops over moves, such as one that follows captures only
+
+# Moves the best remaining move to position i
+fn order_next(var l: Moves, var s: i32[256], i: int): int
+  i -> best
+  each j in i + 1 upto l.n
+    if s[j] > s[best] then j -> best
+  end
+  int(l.m[best]) -> m
+  s[best] -> v
+  l.m[i] -> l.m[best]
+  s[i] -> s[best]
+  m -> l.m[i]
+  v -> s[i]
+  return m
+end

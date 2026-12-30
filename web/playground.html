@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Drift 2 playground</title>
-<meta name="claude:search" content="Write, run and play chess engines in Drift 2, a small programming language for chess engines. It has a code editor, an eight-step lesson that ends with an engine you can play on a chessboard, and ready examples, on a lagoon-teal page. Also: code playground, compiler, chess programming tutorial, online IDE.">
+<meta name="claude:search" content="Write, run and play chess engines in Drift 2, a small programming language for chess engines. It has a code editor, a nine-step lesson that ends with an engine you can play on a chessboard, and ready examples, on a lagoon-teal page. Also: code playground, compiler, chess programming tutorial, online IDE.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#19bdb6,#05302f);--ink:light-dark(#04282a,#dcf7f3);--paper:light-dark(#fff,#0a2021);--soft:light-dark(#8ae3dc,#0c4644);--hot:#ff6a55;--key:light-dark(#b3261a,#ff9c8c);--str:light-dark(#00665f,#5fe0d2);--num:light-dark(#7a3b00,#ffd08a);--dim:light-dark(#54706f,#8fb3b0);--sqa:light-dark(#f1fbf9,#b9dcd8);--sqb:light-dark(#3c8f92,#2c7376)}
@@ -91,10 +91,10 @@ label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkb
 </div></div>
 
 <style>
-.guide{background:var(--paper)}#ref{display:grid;gap:24px 32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
-#ref pre{margin:8px 0 0;background:light-dark(#e2f8f5,#0d3231);border-radius:10px;padding:12px 14px;overflow-x:auto;font-size:14px;line-height:1.6}
+.guide{background:var(--paper)}.cards{display:grid;gap:24px 32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+.cards details{margin-top:10px}.cards details pre{max-height:420px;overflow:auto}.cards pre{margin:8px 0 0;background:light-dark(#e2f8f5,#0d3231);border-radius:10px;padding:12px 14px;overflow-x:auto;font-size:14px;line-height:1.6}
 </style>
-<section class="band guide"><div class="in"><h2>The language in one screen</h2><div id="ref"></div></div></section>
+<section class="band guide"><div class="in"><h2>Libraries</h2><p>Put <code>use "uci.drift"</code> at the top of a program to use one.</p><div id="libs" class="cards"></div><h2 style="margin-top:20px">The language in one screen</h2><div id="ref" class="cards"></div></div></section>
 
 <script src="lesson.js"></script>
 <script src="rules.js"></script>
@@ -108,10 +108,12 @@ const WORDS = new Set('use const enum struct var own shared raw table startup fn
 const paint = src => src.replace(/(#[^\n]*)|("[^"\n]*"?|'.')|([A-Za-z_]\w*)|(\b\d\w*)|(->[-+|&^]?)|([^])/g, (m, c, s, w, n, a) =>
   c ? `<span class="c">${esc(m)}</span>` : s ? `<span class="s">${esc(m)}</span>` : a || WORDS.has(w) ? `<span class="k">${esc(m)}</span>` : n ? `<span class="n">${m}</span>` : esc(m));
 
+const PLAYS = /bestmove|uci_answer/;
 const BLANK = 'use "chess.drift"\n\nfn main()\n  var b: Board\n  set_start(b)\n  show(b)\nend\n';
 const PROGRAMS = [
-  ...LESSON.map((s, i) => ({ id: 'lesson' + i, name: `${i + 1}. ${s.title}`, group: 'Lesson: build your first engine', code: s.code, step: i })),
+  ...LESSON.map((s, i) => ({ id: ['libs', 'next'][i - 7] ?? 'lesson' + i, name: `${i + 1}. ${s.title}`, group: 'Lesson: build your first engine', code: s.code, step: i })),
   { id: 'mine', name: 'My own program', group: 'Yours', code: BLANK },
+  { id: 'small', name: 'A small, strong engine', group: 'Examples', code: DRIFT.lib['small.drift'] },
   { id: 'ttt', name: 'Solve tic-tac-toe', group: 'Examples', code: DRIFT.lib['tictactoe.drift'] },
   { id: 'minimax', name: 'Minimax against pruning', group: 'Examples', code: DRIFT.lib['minimax.drift'], args: ['3'] },
   { id: 'perft', name: 'Test the chess rules (slow)', group: 'Examples', code: DRIFT.lib['perft.drift'] },
@@ -125,6 +127,14 @@ const REF = [
   ['Choose', 'when p\n  is KNIGHT, BISHOP then say(3)\n  is ROOK then say(5)\n  else say(0)\nend'],
   ['Functions', 'fn double(n: int): int = n * 2\n\nfn clear(var b: Board)  # may change b\n  0 -> b.piece\nend'],
   ['Boards of bits', 'bit(12) -> one         # just square 12\ncount(one | bit(3))    # 2\nfirst(b.piece[KING])   # its square'],
+];
+
+const LIBS = [
+  ['chess.drift', 'The rules: boards, legal moves, making moves.', 'var b: Board\nset_start(b)\nshow(b)\nplay_text(b, "e2e4")'],
+  ['uci.drift', 'Connects your engine to a chessboard, here or in any chess app.', 'while uci_go("My engine")\n  # think about uci_board, then:\n  uci_answer(think_move)\nend'],
+  ['eval.drift', 'Scoring made by hand. Pick only the parts you want.', 'eval_score[us, EVAL_ALL](b)\neval_score[us, EVAL_PAWNS | EVAL_KING](b)\n# in the leaf part:\neval_calm[us, EVAL_ALL](b, alpha, beta, ply)'],
+  ['network.drift', 'Scoring with a trained neural network. The strongest choice.', '# in the leaf part:\nnetwork_calm[us](b, alpha, beta, ply)'],
+  ['order.drift', 'Learns which moves to try first, so the search looks deeper.', 'order m\n  return order_score(b, m, ply)\nend\nlearn m\n  order_learn(b, m, good, refuter, depth, ply)\nend'],
 ];
 
 let cur = PROGRAMS[0], bad = new Set(), worker, busy = false, onDone = null, output = '';
@@ -178,7 +188,7 @@ function open(p, text) {
   $('err').hidden = true; $('out').textContent = 'Press Run to see what this program does.'; $('state').textContent = 'Ready'; output = '';
   duelable(); refresh(); store('at', p.id);
 }
-const duelable = () => { $('duel').disabled = !/bestmove/.test(code.value); };
+const duelable = () => { $('duel').disabled = !PLAYS.test(code.value); };
 function changed() { bad.clear(); refresh(); duelable(); save(); }
 function insert(s, back = 0) {
   code.focus();
@@ -200,7 +210,7 @@ async function run() {
   if (m.error) { $('state').textContent = 'Not run yet'; $('out').textContent = ''; explain(m); return; }
   const hurt = /^(.*)Line (\d+): position .*$/m.exec(output); if (hurt && !(+hurt[2] > code.value.split('\n').length)) { bad = new Set([+hurt[2]]); refresh(); }
   $('state').textContent = m.stopped ? 'Stopped' : `Finished in ${m.ran < 1000 ? Math.max(1, Math.round(m.ran)) + ' ms' : (m.ran / 1000).toFixed(1) + ' s'}`;
-  if (!output) $('out').textContent = m.stopped ? '' : /bestmove/.test(code.value) ? 'It works, but this program waits for a chessboard. Tap "Play against it".' : 'The program finished without printing anything. Use say("...") to print.';
+  if (!output) $('out').textContent = m.stopped ? '' : PLAYS.test(code.value) ? 'It works, but this program waits for a chessboard. Tap "Play against it".' : 'The program finished without printing anything. Use say("...") to print.';
 }
 
 // ---- the board
@@ -252,6 +262,8 @@ $('steps').onclick = e => { const b = e.target.closest('button'); if (b) { open(
 $('keys').innerHTML = KEYS.map(k => `<button>${esc(k[0])}</button>`).join('');
 [...$('keys').children].forEach((b, i) => { b.onpointerdown = e => { if (e.pointerType === 'mouse') e.preventDefault(); }; b.onclick = () => insert(KEYS[i][1], KEYS[i][2]); });
 $('ref').innerHTML = REF.map(([h, c]) => `<article><h3>${h}</h3><pre>${paint(c)}</pre></article>`).join('');
+$('libs').innerHTML = LIBS.map(([n, t, c]) => `<article><h3>${n}</h3><p>${esc(t)}</p><pre>${paint(c)}</pre><details data-lib="${n}"><summary>Read the library</summary></details></article>`).join('');
+$('libs').addEventListener('toggle', e => { const d = e.target; if (d.open && !d.querySelector('pre')) { const x = document.createElement('pre'); x.innerHTML = paint(DRIFT.lib[d.dataset.lib]); d.append(x); } }, true);
 $('run').onclick = run;
 $('reset').onclick = () => { store('code-' + cur.id); open(cur, cur.code); };
 $('copy').onclick = async () => {

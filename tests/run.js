@@ -59,6 +59,23 @@ check('engine, optimised and checked, agree', nodes(out(file('engine.drift', { c
 const uci = l => { const g = l.join('\n') + '\n'; return spawnSync(file('engine.drift'), [], { encoding: 'utf8', input: g }).stdout; };
 check('engine as WebAssembly agrees', nodes(web(path.join(root, 'engine.drift'), false, ['bench'])), n1);
 check('position out of range (web)', (() => { const f = path.join(dir, 'w2.drift'); fs.writeFileSync(f, 'var a: int[4]\n' + main('  int(number("7")) -> i\n  say(a[i])')); return web(f, true); })(), /Line 4: position 7 is outside 0 to 3/);
+// ---- libraries
+{
+  const f = path.join(root, '_lib.drift'), go = src => { fs.writeFileSync(f, src); try { const a = out(build(f, path.join(dir, 'lib'), {})), b = web(f, true); return a === b ? a : `normal ${a}, web ${b}`; } catch (e) { return e.message; } finally { fs.unlinkSync(f); } };
+  const SCORE = fen => `use "eval.drift"\nuse "network.drift"\nfn main()\n  var b: Board\n  set_fen(b, "${fen}", 0)\n`;
+  check('eval counts pieces', go(SCORE('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1') + '  say(eval_score[WHITE, 0](b), " ", eval_score[BLACK, 0](b))\nend\n'), '-320 320');
+  check('eval is fair to both sides', go(SCORE('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1') + '  say(eval_score[WHITE, EVAL_ALL](b))\nend\n'), '0');
+  check('eval sees a passed pawn', go(SCORE('4k3/8/8/3P4/8/8/7p/4K3 w - - 0 1') + '  say(eval_score[WHITE, EVAL_PAWNS](b) != eval_score[WHITE, 0](b))\nend\n'), 'yes');
+  check('network knows a queen is good', go(SCORE('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1') + '  say(network_score[WHITE](b, 0) < -300, " ", network_score[BLACK](b, 0) > 300)\nend\n'), 'yes yes');
+  check('calm sees the piece is lost', go(SCORE('4k3/8/8/3r4/4B3/8/8/4K3 w - - 0 1') + '  say(eval_calm[WHITE, 0](b, -30000, 30000, 0))\nend\n'), '330');
+}
+const small = file('small.drift');
+const talk = l => spawnSync(small, [], { encoding: 'utf8', input: l.join('\n') + '\n' }).stdout;
+check('uci says hello', talk(['uci', 'isready']), /uciok\r?\nreadyok/);
+check('uci remembers an unfinished game', talk(['position startpos moves e2e4 e7e5 g1f3', 'go depth 1', 'quit']), /bestmove [a-h][78]?/);
+check('uci with no legal move', talk(['position fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1', 'go depth 3']), /bestmove 0000/);
+check('small engine finds mate', talk(['position fen 6k1/5ppp/8/8/8/8/8/R3K3 w Q - 0 1', 'go depth 3']), /bestmove a1a8/);
+
 require('../web/lesson.js').forEach((s, i) => {
   const f = path.join(root, `_lesson${i}.drift`); fs.writeFileSync(f, s.code);
   try {

@@ -13,7 +13,7 @@ const fs = require('fs'), read = f => fs.readFileSync(f, 'utf8');
 const m = read('../match.js');
 fs.writeFileSync('rules.js', m.slice(m.indexOf('const START'), m.indexOf('// ------------------------------------------------------------ talking')));
 // The compiler and the libraries, as text for the playground's worker
-const lib = {}; for (const f of ['chess.drift', 'brain.drift', 'engine.drift', 'minimax.drift', 'tictactoe.drift', 'perft.drift']) lib[f] = read('tmp/' + f);
+const lib = {}; for (const f of ['chess.drift', 'uci.drift', 'eval.drift', 'network.drift', 'order.drift', 'brain.drift', 'engine.drift', 'small.drift', 'minimax.drift', 'tictactoe.drift', 'perft.drift']) lib[f] = read('tmp/' + f);
 fs.writeFileSync('compiler.js', `const DRIFT = ${JSON.stringify({ driftc: read('../driftc.js').replace(/^#!.*\n/, ''), wasm: read('wasm.js'), lib, net: fs.readFileSync('tmp/net.bin').toString('base64') }).replace(/<\//g, '<\\/')};\n`);
 J
 rm -rf tmp engine.wasm

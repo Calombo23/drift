@@ -4,7 +4,7 @@
 
 ## [Try Drift in your browser](https://claude.ai/artifact/YZrTKb3kFpu9jtHQCMvVh6)
 
-Nothing to install, and it works on a phone. The lesson has eight short steps, and in step 7 you play chess against the engine you just wrote. (The same page is in this project as `web/playground.html`.)
+Nothing to install, and it works on a phone. The lesson has nine short steps, and in step 7 you play chess against the engine you just wrote. (The same page is in this project as `web/playground.html`.)
 
 Got stuck or found a bug? [Tell us here](https://github.com/Calombo23/drift/issues/new). The **Copy report** button in the playground copies everything we need.
 
@@ -154,6 +154,28 @@ Inputs in `[ ]` can be an enum, `bool`, or a range such as `depth: 1 to 4`. With
 ### Text with values
 
 `say("depth {d} score {s * 2}")` works in `say` and `write`. Write `{{` for a plain brace.
+
+## Libraries
+
+| Library | What it gives you |
+|---|---|
+| `chess.drift` | The rules: boards, legal moves, making moves, judging exchanges |
+| `uci.drift` | The connection to a chess app: `uci_go`, `uci_answer`, time limits, repeated positions |
+| `eval.drift` | Scoring made by hand, in parts you choose: `eval_score[us, EVAL_SQUARES \| EVAL_PAWNS](b)` |
+| `network.drift` | Scoring with the trained neural network: `network_score[us](b, ply)` |
+| `order.drift` | Which moves to try first, learnt while searching: `order_score`, `order_learn`, `order_late` |
+
+Each file starts with a short guide to using it. `eval_calm` and `network_calm` are for the `leaf` part of a search: they follow captures until things are calm.
+
+`small.drift` puts them together: a complete engine in 51 lines. Test matches at 40 ms per move show what each part adds:
+
+| Match | Score |
+|---|---|
+| `small.drift` with `eval.drift`, all parts, against only counting pieces | 37.5 / 40 |
+| `small.drift` with the network, against `eval.drift` with all parts | 30.5 / 40 |
+| The full engine (`engine.drift`) against `small.drift` | 30 / 40 |
+
+Names in a library start with its own name (`uci_`, `eval_`, `network_`, `order_`), so they rarely clash with yours.
 
 ## Search trees: minimax and pruning
 
@@ -331,7 +353,8 @@ It is clearly stronger than before and still has almost no chance against Stockf
 
 - `driftc.js` the compiler; `match.js` the match tester and tuner
 - `chess.drift` board, attacks, legal moves: reuse it in your own engine
-- `brain.drift` evaluation and search; `engine.drift` the UCI part; `net.bin` the network
+- `uci.drift`, `eval.drift`, `network.drift`, `order.drift` the libraries; `net.bin` the trained network
+- `small.drift` a small engine made from them; `brain.drift` and `engine.drift` the full engine
 - `selfplay.drift`, `train.c` make training games and train on them
 - `minimax.drift`, `tictactoe.drift` the `search` block in use
 - `perft.drift`, `nnue.drift`, `bench/` rules check and speed tests

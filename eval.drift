@@ -1,0 +1,165 @@
+# Ready-made scoring for a chess position. Choose the parts you want:
+#
+#   eval_score[us, EVAL_ALL](b)                         everything
+#   eval_score[us, EVAL_SQUARES | EVAL_PAWNS](b)        only these two
+#   eval_score[us, 0](b)                                just count the pieces
+#   eval_calm[us, EVAL_ALL](b, alpha, beta, ply)        for the leaf part of a search
+#
+# Drift makes a separate copy for each choice, so parts you leave out cost nothing.
+use "chess.drift"
+use "order.drift"
+
+const EVAL_SQUARES = 1                  # pieces like good squares, such as knights in the centre
+const EVAL_PAWNS = 2                    # passed, protected and doubled pawns
+const EVAL_ACTIVITY = 4                 # pieces like having many squares to go to
+const EVAL_ROOKS = 8                    # rooks like files without pawns
+const EVAL_BISHOPS = 16                 # two bishops work well together
+const EVAL_KING = 32                    # attack their king, keep pawns in front of ours
+const EVAL_ALL = 63
+
+#                            pawn knight bishop rook queen king none
+table EVAL_VALUE[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
+table EVAL_PHASE[p: Piece]: int = [0, 1, 1, 2, 4, 0, 0]
+
+fn eval_centre(s: int): int
+  min(s & 7, 7 - (s & 7)) -> f
+  min(s >> 3, 7 - (s >> 3)) -> r
+  return f + r            # 0 in a corner, 6 in the centre
+end
+fn eval_mid(p: Piece, s: int): int
+  s & 7 -> f
+  s >> 3 -> r
+  if p == PAWN then return 85 + r * 3 + (if (f == 3 or f == 4) and r >= 2 then 6 * min(r, 4) else 0) - (if (f == 3 or f == 4) and r == 1 then 12 else 0)
+  if p == KNIGHT then return 300 + eval_centre(s) * 9 - (if r == 0 then 12 else 0)
+  if p == BISHOP then return 325 + eval_centre(s) * 5 - (if r == 0 then 14 else 0)
+  if p == ROOK then return 470 + (if r == 6 then 18 else 0) + (if f == 3 or f == 4 then 8 else 0)
+  if p == QUEEN then return 960 + eval_centre(s) * 2
+  return (if r == 0 then 0 else -25 * r) + (if f == 6 or f == 2 or f == 1 then 30 else if f == 3 or f == 4 then -18 else 5)
+end
+fn eval_end(p: Piece, s: int): int
+  s >> 3 -> r
+  if p == PAWN then return 100 + r * r * 3
+  if p == KNIGHT then return 280 + eval_centre(s) * 8
+  if p == BISHOP then return 310 + eval_centre(s) * 4
+  if p == ROOK then return 530 + r * 2
+  if p == QUEEN then return 960 + eval_centre(s) * 7
+  return eval_centre(s) * 12 - 30
+end
+table EVAL_MID[c: Side, p: NONE, s: 64]: i16 = eval_mid(p, s ^ 56 * c)
+table EVAL_END[c: Side, p: NONE, s: 64]: i16 = eval_end(p, s ^ 56 * c)
+
+fn eval_ahead(c: Side, s: int, wide: int): bits
+  0 -> r: bits
+  each q in 0 upto 64
+    abs((q & 7) - (s & 7)) -> df
+    (if c == WHITE then (q >> 3) - (s >> 3) else (s >> 3) - (q >> 3)) -> dr
+    if dr > 0 and df <= wide then bit(q) ->| r
+  end
+  return r
+end
+table EVAL_PASSED[c: Side, s: 64]: bits = eval_ahead(c, s, 1)
+table EVAL_SHIELD[c: Side, s: 64]: bits = eval_ahead(c, s, 1) & (KING_AT[s] | (if c == WHITE then KING_AT[s] << 8 else KING_AT[s] >> 8))
+
+# Adds one side's score to mg, eg and phase
+fn eval_side[us: Side, parts: int](b: Board, var mg: int, var eg: int, var phase: int)
+  const them = 1 - us
+  b.side[us] -> mine
+  mine | b.side[them] -> occ
+  b.piece[PAWN] & mine -> pawns
+  b.piece[PAWN] & b.side[them] -> tp
+  first(b.piece[KING] & b.side[them]) -> tk
+  KING_AT[tk] -> zone
+  (if us == WHITE then (tp & ~FILE_A) >> 9 | (tp & ~FILE_H) >> 7 else (tp & ~FILE_A) << 7 | (tp & ~FILE_H) << 9) -> guarded
+  ~(mine | guarded) -> free
+  0 -> attack
+  each p in PAWN to KING
+    each s in b.piece[p] & mine
+      if parts & EVAL_SQUARES != 0
+        EVAL_MID[us, p, s] ->+ mg
+        EVAL_END[us, p, s] ->+ eg
+      else
+        EVAL_VALUE[p] ->+ mg
+        EVAL_VALUE[p] ->+ eg
+      end
+      EVAL_PHASE[p] ->+ phase
+      if p == PAWN and parts & EVAL_PAWNS != 0
+        (if us == WHITE then s >> 3 else 7 - (s >> 3)) -> r
+        if EVAL_PASSED[us, s] & tp == 0
+          r * r * 2 ->+ mg
+          r * r * 5 ->+ eg
+        end
+        if PAWN_AT[them, s] & pawns
+          8 ->+ mg
+          6 ->+ eg
+        end
+        if FILE_A << (s & 7) & pawns & ~bit(s) then 8 ->- eg
+      else if p != PAWN and p != KING and parts & (EVAL_ACTIVITY | EVAL_KING | EVAL_ROOKS) != 0
+        (if p == KNIGHT then KNIGHT_AT[s] else if p == BISHOP then bishop(s, occ) else if p == ROOK then rook(s, occ) else bishop(s, occ) | rook(s, occ)) -> a
+        if parts & EVAL_ACTIVITY != 0
+          count(a & free) -> m
+          (if p == QUEEN then m else if p == ROOK then m * 2 else m * 4) ->+ mg
+          (if p == QUEEN then m * 2 else m * 4) ->+ eg
+        end
+        count(a & zone) * (if p == QUEEN then 4 else if p == ROOK then 3 else 2) ->+ attack
+        if parts & EVAL_ROOKS != 0 and p == ROOK and FILE_A << (s & 7) & pawns == 0
+          (if FILE_A << (s & 7) & tp == 0 then 25 else 12) ->+ mg
+          8 ->+ eg
+        end
+      end
+    end
+  end
+  if parts & EVAL_BISHOPS != 0 and count(b.piece[BISHOP] & mine) >= 2
+    25 ->+ mg
+    45 ->+ eg
+  end
+  if parts & EVAL_KING != 0
+    attack * attack / 2 + attack * 2 ->+ mg
+    count(EVAL_SHIELD[us, first(b.piece[KING] & mine)] & pawns) * 11 ->+ mg
+  end
+end
+
+# The score for the side `us`, in hundredths of a pawn. Middlegame and endgame scores are blended by what is left.
+fn eval_score[us: Side, parts: int](b: Board): int
+  0 -> mg
+  0 -> eg
+  0 -> phase
+  eval_side[us, parts](b, mg, eg, phase)
+  0 -> mg2
+  0 -> eg2
+  eval_side[1 - us, parts](b, mg2, eg2, phase)
+  min(phase, 24) -> ph
+  return ((mg - mg2) * ph + (eg - eg2) * (24 - ph)) / 24
+end
+
+# The same score, but follows captures until things are calm, so it is never taken in the middle of an exchange.
+# Made for the leaf part of a search.
+fn eval_calm[us: Side, parts: int](b: Board, alpha: int, beta: int, ply: int): int
+  if ply >= 120 then return eval_score[us, parts](b)
+  raw var l: Moves
+  in_check[us](b) -> checked
+  -31001 -> best
+  if checked
+    gen[us, ALL](b, l)
+    if l.n == 0 then return ply - 31000
+  else
+    eval_score[us, parts](b) -> best
+    if best >= beta then return best
+    gen[us, CAPTURES](b, l)
+  end
+  max(alpha, best) -> a
+  raw var s: i32[256]
+  each i in 0 upto l.n
+    order_score(b, int(l.m[i]), ply) -> s[i]
+  end
+  each i in 0 upto l.n
+    order_next(l, s, i) -> m
+    if not checked and s[i] < 0 then stop   # only losing captures are left
+    b -> next
+    play[us](next, m)
+    -eval_calm[1 - us, parts](next, -beta, -a, ply + 1) -> v
+    max(best, v) -> best
+    max(a, v) -> a
+    if a >= beta then stop
+  end
+  return best
+end

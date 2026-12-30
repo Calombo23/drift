@@ -1,0 +1,82 @@
+# Drift's trained neural network, for any engine:
+#
+#   network_score[us](b, ply)
+#   network_calm[us](b, alpha, beta, ply)     for the leaf part of a search
+#
+# 768 inputs -> 2 x 256 -> 1 of 8 (by how many pieces are left). It learnt only from Drift's own games:
+# selfplay.drift makes them, and train.c turns them into net.bin.
+use "chess.drift"
+use "order.drift"
+
+const NETWORK_WIDTH = 256
+struct Network
+  input: i16[768, NETWORK_WIDTH]
+  bias: i16[NETWORK_WIDTH]
+  out: i16[8, 2, NETWORK_WIDTH]
+  out_bias: i32[8]
+end
+var network: Network = file "net.bin"
+
+# Keeps the first layer up to date for each ply, adding and subtracting only what changed.
+# `old` can be any earlier position, not just the one before, so compare everything a row depends on
+follow network_view(b: Board)
+  rows network.input
+  start network.bias
+  plies 128
+  changed old
+    b.side[0] ^ old.side[0] -> d
+    each p in PAWN to KING
+      b.piece[p] ^ old.piece[p] ->| d
+    end
+    return d
+  end
+  row s
+    b.at[s] -> p
+    if p == NONE then return -1
+    (if b.side[who] & bit(s) then p else p + 6) -> kind
+    return kind * 64 + (s ^ 56 * who)
+  end
+end
+
+# The network's score for the side `us`, in hundredths of a pawn. `ply` is the distance from the start of the
+# search: it tells the network which earlier position to update from. Use 0 outside a search.
+fn network_score[us: Side](b: Board, ply: int): int
+  network_view_at(b, ply)
+  (count(b.side[0] | b.side[1]) - 2) * 8 / 31 -> k
+  sum(i16(clamp(network_view_sum[ply, us], 0, 255) * network.out[k, 0]) * clamp(network_view_sum[ply, us], 0, 255)) -> x
+  sum(i16(clamp(network_view_sum[ply, 1 - us], 0, 255) * network.out[k, 1]) * clamp(network_view_sum[ply, 1 - us], 0, 255)) -> y
+  return clamp(int((i64(x) + y + i64(network.out_bias[k]) * 255) * 400 / (255 * 255 * 64)), -20000, 20000)
+end
+
+# The same score, but follows captures until things are calm, so it is never taken in the middle of an exchange.
+# Made for the leaf part of a search.
+fn network_calm[us: Side](b: Board, alpha: int, beta: int, ply: int): int
+  if ply >= 120 then return network_score[us](b, ply)
+  raw var l: Moves
+  in_check[us](b) -> checked
+  -31001 -> best
+  if checked
+    gen[us, ALL](b, l)
+    if l.n == 0 then return ply - 31000
+  else
+    network_score[us](b, ply) -> best
+    if best >= beta then return best
+    gen[us, CAPTURES](b, l)
+  end
+  max(alpha, best) -> a
+  raw var s: i32[256]
+  each i in 0 upto l.n
+    order_score(b, int(l.m[i]), ply) -> s[i]
+  end
+  each i in 0 upto l.n
+    order_next(l, s, i) -> m
+    if not checked and s[i] < 0 then stop   # only losing captures are left
+    b -> next
+    play[us](next, m)
+    -network_calm[1 - us](next, -beta, -a, ply + 1) -> v
+    max(best, v) -> best
+    max(a, v) -> a
+    if a >= beta then stop
+  end
+  return best
+end

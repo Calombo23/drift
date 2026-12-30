@@ -1,0 +1,193 @@
+# Connects your engine to a chessboard: any chess app, or the Drift playground.
+# UCI is the language they speak. The whole main program of an engine can be:
+#
+#   fn main()
+#     while uci_go("My engine")
+#       think_deepen[uci_board.turn, PVS](uci_board, uci_depth, uci_soft, uci_hard, uci_threads)
+#       uci_answer(think_move)
+#     end
+#   end
+#
+# Inside a search block, these parts are all optional:
+#   play    uci_moved(b, ply)                       after making the move
+#   draw    return uci_drawn(b, ply)                repeated positions and the 50-move rule
+#   halt    return uci_stop(think_nodes)            the app said stop
+#   report  uci_info(depth, score, nodes, ms)       shows what the engine is thinking
+use "chess.drift"
+
+const UCI_MATE = 31000                  # a forced win scores UCI_MATE minus the moves it takes
+
+# ---- what the app asked for. Read these after uci_go says yes.
+var uci_board: Board                    # the position to think about
+var uci_depth: int                      # look at most this deep
+var uci_soft: i64                       # start no new depth after this many milliseconds
+var uci_hard: i64                       # stop at this many milliseconds
+var uci_nodes: u64                      # look at no more positions than this. 0 means no limit
+var uci_threads: int = 1
+var uci_new_game: bool                  # yes if a new game began: a good time to forget the old one
+
+var uci_quiet: bool                     # yes: don't listen or print, for speed tests
+var uci_quit: bool
+var uci_held: text
+var uci_holding: bool
+var uci_game: u64[1024]                 # the positions of the game so far
+var uci_count: int
+own var uci_path: u64[1024]             # and those of the line being searched
+
+# Waits until the app wants a move. Says no when it is time to quit.
+fn uci_go(name: text): bool
+  if uci_count == 0 then set_start(uci_board)
+  no -> uci_new_game
+  while (input_open() or uci_holding) and not uci_quit
+    (if uci_holding then uci_held else read_line()) -> l
+    no -> uci_holding
+    when word(l, 0)
+      is "uci"
+        say("id name {name}")
+        say("id author made with Drift")
+        say("option name Threads type spin default 1 min 1 max 256")
+        say("uciok")
+      is "isready" then say("readyok")
+      is "ucinewgame" then yes -> uci_new_game
+      is "setoption"
+        if word(l, 2) == "Threads" then int(clamp(number(word(l, 4)), 1, 256)) -> uci_threads
+      is "position" then uci_position(l)
+      is "go"
+        uci_limits(l)
+        return yes
+      is "quit" then return no
+    end
+  end
+  return no
+end
+
+# Sends the move. If the search found none, any legal move will do.
+fn uci_answer(m: int)
+  m -> best
+  if best == 0
+    var l: Moves
+    legal_moves(uci_board, l)
+    if l.n > 0 then int(l.m[0]) -> best
+  end
+  write("bestmove ")
+  if best == 0
+    say("0000")
+  else
+    write_move(best)
+    say("")
+  end
+end
+
+# Thinks about this position instead of one from an app
+fn uci_set(b: Board)
+  b -> uci_board
+  b.key -> uci_game[0]
+  1 -> uci_count
+end
+
+fn uci_position(l: text)
+  2 -> i
+  if word(l, 1) == "fen"
+    set_fen(uci_board, l, 2)
+    8 -> i
+  else
+    set_start(uci_board)
+  end
+  uci_board.key -> uci_game[0]
+  1 -> uci_count
+  if word(l, i) != "moves" then return
+  1 ->+ i
+  while char(word(l, i), 0) != 0 and uci_count < 850
+    if not play_text(uci_board, word(l, i)) then return
+    uci_board.key -> uci_game[uci_count]
+    1 ->+ uci_count
+    1 ->+ i
+  end
+end
+
+fn uci_limits(l: text)
+  1000000000 -> uci_soft
+  1000000000 -> uci_hard
+  100 -> uci_depth
+  0 -> uci_nodes
+  0 -> left: i64
+  0 -> inc: i64
+  30 -> togo: i64
+  1 -> i
+  while char(word(l, i), 0) != 0
+    word(l, i) -> w
+    number(word(l, i + 1)) -> n
+    if w == "depth" then int(clamp(n, 1, 100)) -> uci_depth
+    if w == "nodes" then n -> uci_nodes
+    if w == "movetime"
+      n -> uci_soft
+      max(n - 10, 1) -> uci_hard
+    end
+    if (w == "wtime" and uci_board.turn == WHITE) or (w == "btime" and uci_board.turn == BLACK) then n -> left
+    if (w == "winc" and uci_board.turn == WHITE) or (w == "binc" and uci_board.turn == BLACK) then n -> inc
+    if w == "movestogo" then clamp(n, 2, 30) -> togo
+    1 ->+ i
+  end
+  if left > 0
+    left / togo + inc * 3 / 4 -> share
+    share / 2 -> uci_soft
+    max(min(share * 3, left / 3), 1) -> uci_hard
+  end
+end
+
+# ---------------------------------------------------------------- inside a search
+
+fn uci_stop(nodes: u64): bool
+  if uci_nodes > 0 and nodes * uci_threads >= uci_nodes then return yes
+  if uci_quiet or uci_holding or not input_ready() then return no
+  read_line() -> l
+  word(l, 0) -> w
+  if w == "isready" then say("readyok")
+  if not input_open() or w == "quit"
+    yes -> uci_quit
+    return yes
+  end
+  if w != "stop" and w != "isready" and w != ""
+    l -> uci_held         # keep other commands for after the search
+    yes -> uci_holding
+  end
+  return w == "stop"
+end
+
+fn uci_moved(b: Board, ply: int)
+  b.key -> uci_path[uci_count + ply]
+end
+
+# Was this position on the board before, in the game or in this line?
+fn uci_repeated(b: Board, ply: int): bool
+  uci_count + ply -> n
+  n - 2 -> i
+  max(0, n - b.fifty) -> low
+  while i >= low
+    if (if i < uci_count then uci_game[i] else uci_path[i]) == b.key then return yes
+    2 ->- i
+  end
+  return no
+end
+
+fn uci_drawn(b: Board, ply: int): bool = b.fifty >= 100 or uci_repeated(b, ply)
+
+# The start of a progress line, for engines that want to add something to it
+fn uci_info_start(depth: int, score: int, nodes: u64, ms: i64)
+  write("info depth {depth} score ")
+  if score > UCI_MATE - 500
+    write("mate {(UCI_MATE - score + 1) / 2}")
+  else if score < 500 - UCI_MATE
+    write("mate {-(UCI_MATE + score) / 2}")
+  else
+    write("cp {score}")
+  end
+  nodes * uci_threads -> all
+  write(" nodes {all} nps {all * 1000 / u64(max(ms, 1))} time {ms}")
+end
+
+fn uci_info(depth: int, score: int, nodes: u64, ms: i64)
+  if uci_quiet then return
+  uci_info_start(depth, score, nodes, ms)
+  say("")
+end

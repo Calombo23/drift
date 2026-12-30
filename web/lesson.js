@@ -191,8 +191,9 @@ fn main()
   say("  score {score}  positions {think_nodes}")
 end
 ` },
-  { title: 'Play against your engine', text: ['Chess apps and engines talk in a language called <strong>UCI</strong>: the app sends <code>position</code> and <code>go</code>, and the engine answers <code>bestmove</code>. This program speaks it.', '<code>memory</code> remembers positions already searched, and <code>think_deepen</code> searches deeper and deeper until the time is up: half a second to start a new depth, one second at most.', 'Tap <strong>Play against it</strong>. You are playing an engine you can change.'],
+  { title: 'Play against your engine', text: ['Chess apps and engines talk in a language called <strong>UCI</strong>: the app sends <code>position</code> and <code>go</code>, and the engine answers <code>bestmove</code>. The library <code>uci.drift</code> speaks it for you.', '<code>uci_go</code> waits until it is your engine\'s turn, and <code>uci_answer</code> sends its move. <code>memory</code> remembers positions already searched, and <code>think_deepen</code> searches deeper and deeper until the time is up: half a second to start a new depth, one second at most.', 'Tap <strong>Play against it</strong>. You are playing an engine you can change.'],
     tryit: 'Change the scores in VALUE or CENTRE, then play it again. Can you make it love its queen?', want: /^$/, board: true, code: `use "chess.drift"
+use "uci.drift"
 
 table VALUE[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
 table CENTRE[s: 64]: int = min(s & 7, 7 - (s & 7)) + min(s >> 3, 7 - (s >> 3))
@@ -228,15 +229,19 @@ end
 
 search think(b: Board)
   memory b.key, 1 << 18
-  win 30000
+  win UCI_MATE - 500
   moves l: Moves
     gen[us, ALL](b, l)
   end
   play m
     play[us](b, m)
+    uci_moved(b, ply)
+  end
+  draw
+    return uci_drawn(b, ply)
   end
   none
-    return if in_check[us](b) then ply - 31000 else 0
+    return if in_check[us](b) then ply - UCI_MATE else 0
   end
   leaf
     return calm[us](b, alpha, beta)
@@ -245,37 +250,83 @@ search think(b: Board)
     return VALUE[b.at[m >> 6 & 63]] * 10 - VALUE[b.at[m & 63]] / 10
   end
   report
-    say("info depth {depth} score cp {score} nodes {nodes}")
+    uci_info(depth, score, nodes, ms)
   end
 end
 
 fn main()
-  var b: Board
-  set_start(b)
-  while input_open()
-    read_line() -> l
-    when word(l, 0)
-      is "uci" then say("uciok")
-      is "isready" then say("readyok")
-      is "position" then set_position(b, l)
-      is "go"
-        think_deepen[b.turn, PVS](b, 30, 500, 1000, 1)
-        write("bestmove ")
-        write_move(think_move)
-        say("")
-      is "quit" then return
-    end
+  while uci_go("My first engine")
+    think_deepen[uci_board.turn, PVS](uci_board, 30, 500, 1000, 1)
+    uci_answer(think_move)
   end
 end
 ` },
-  { title: 'Where to go next', text: ['You now have a real engine. These ideas make it stronger, roughly in this order:', '<strong>Draws:</strong> add a <code>draw</code> part, so it stops repeating moves when it is winning.', '<strong>More pruning:</strong> the <code>reduce</code>, <code>cut</code> and <code>pass</code> parts let it look much deeper.', '<strong>A neural network:</strong> this program uses the full Drift engine, network included, from the library <code>brain.drift</code>. Try it on a position you like.'],
-    tryit: 'Put in a position from one of your own games. Any chess app can copy it as "FEN".', want: /bestmove|score/, code: `use "brain.drift"
+  { title: 'Borrow the strong parts', text: ['Your engine is real, but it guesses what matters. Drift has libraries with parts that were tested in thousands of games, and you can swap them in one at a time.', '<code>network.drift</code> scores positions with a trained neural network. <code>order.drift</code> learns which moves to try first, so the search looks much deeper in the same time.', 'This engine is shorter than the last one. In a test of 10 fast games it won 8, drew 2 and lost none against step 7. Play it, but be warned.'],
+    tryit: 'Swap network.drift for eval.drift, and network_calm[us] for eval_calm[us, EVAL_ALL]. That is scoring made by hand. Does it play differently?', want: /^$/, board: true, code: `# A small engine built from the libraries. Change anything you like.
+use "chess.drift"
+use "uci.drift"        # talks to the chessboard
+use "network.drift"    # scores a position
+use "order.drift"      # which moves to try first
+
+search think(b: Board)
+  memory b.key, 1 << 19
+  win UCI_MATE - 500
+  moves l: Moves
+    gen[us, ALL](b, l)
+  end
+  play m
+    play[us](b, m)
+    uci_moved(b, ply)
+  end
+  draw
+    return ply >= 120 or uci_drawn(b, ply)
+  end
+  check
+    return in_check[us](b)
+  end
+  none
+    return if checked then ply - UCI_MATE else 0
+  end
+  leaf
+    return network_calm[us](b, alpha, beta, ply)
+  end
+  order m
+    return order_score(b, m, ply)
+  end
+  learn m
+    order_learn(b, m, good, refuter, depth, ply)
+  end
+  reduce m
+    return if checked then 0 else order_late(b, m, depth, nth, ply)
+  end
+  begin
+    order_begin()
+  end
+  halt
+    return uci_stop(think_nodes)
+  end
+  report
+    uci_info(depth, score, nodes, ms)
+  end
+end
 
 fn main()
-  set_fen(root, "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3", 0)
-  root.key -> game[0]
-  1 -> game_n
-  show(root)
+  while uci_go("My engine")
+    think_deepen[uci_board.turn, PVS](uci_board, uci_depth, uci_soft, uci_hard, uci_threads)
+    uci_answer(think_move)
+  end
+end
+` },
+  { title: 'Where to go next', text: ['You have built an engine and made it strong. These ideas take it further:', '<strong>Your own scoring:</strong> choose parts of <code>eval.drift</code>, such as <code>EVAL_SQUARES | EVAL_KING</code>, and add ideas of your own.', '<strong>More pruning:</strong> the <code>cut</code>, <code>pass</code> and <code>drop</code> parts let it look much deeper.', '<strong>Learn from the full engine:</strong> this program uses it, from <code>brain.drift</code>. Try it on a position you like.'],
+    tryit: 'Put in a position from one of your own games. Any chess app can copy it as "FEN".', want: /bestmove|score/, code: `use "chess.drift"
+use "uci.drift"
+use "brain.drift"
+
+fn main()
+  var b: Board
+  set_fen(b, "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3", 0)
+  uci_set(b)
+  show(b)
   start(12, 2000, 3000) -> score
   write("Drift would play ")
   write_move(think_move)

@@ -1,0 +1,54 @@
+# A small engine built from the libraries. Change anything you like.
+use "chess.drift"
+use "uci.drift"        # talks to the chessboard
+use "network.drift"    # scores a position
+use "order.drift"      # which moves to try first
+
+search think(b: Board)
+  memory b.key, 1 << 19
+  win UCI_MATE - 500
+  moves l: Moves
+    gen[us, ALL](b, l)
+  end
+  play m
+    play[us](b, m)
+    uci_moved(b, ply)
+  end
+  draw
+    return ply >= 120 or uci_drawn(b, ply)
+  end
+  check
+    return in_check[us](b)
+  end
+  none
+    return if checked then ply - UCI_MATE else 0
+  end
+  leaf
+    return network_calm[us](b, alpha, beta, ply)
+  end
+  order m
+    return order_score(b, m, ply)
+  end
+  learn m
+    order_learn(b, m, good, refuter, depth, ply)
+  end
+  reduce m
+    return if checked then 0 else order_late(b, m, depth, nth, ply)
+  end
+  begin
+    order_begin()
+  end
+  halt
+    return uci_stop(think_nodes)
+  end
+  report
+    uci_info(depth, score, nodes, ms)
+  end
+end
+
+fn main()
+  while uci_go("My engine")
+    think_deepen[uci_board.turn, PVS](uci_board, uci_depth, uci_soft, uci_hard, uci_threads)
+    uci_answer(think_move)
+  end
+end

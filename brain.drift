@@ -1,234 +1,20 @@
-# How the engine thinks: evaluation and search. engine.drift adds the UCI part.
+# How the full engine thinks. The parts come from the libraries:
+#   network.drift  scores a position        order.drift  which moves to try first
+#   uci.drift      talks to chess apps      eval.drift   scoring without a network
 use "chess.drift"
+use "uci.drift"
+use "eval.drift"
+use "network.drift"
+use "order.drift"
 
-const MATE = 31000
+const MATE = UCI_MATE
 const MAX_PLY = 120
-
 const SLOTS = 1 << 22                   # hash table entries, 16 bytes each
+const NEURAL = 1                        # 0 uses the hand-made scoring instead of the network
 
-# ---------------------------------------------------------------- one copy per thread
-own var killer: u16[128, 2]
-own var hist: i32[Side, 64, 64]
-own var past: u64[1024]
+fn evaluate[us: Side](b: Board, ply: int): int = if NEURAL == 1 then network_score[us](b, ply) else eval_score[us, EVAL_ALL](b) + 12
 
-# ---------------------------------------------------------------- the position to search
-var root: Board
-var game: u64[1024]
-var game_n: int
-var threads: int = 1
-var node_limit: u64                     # 0 means no limit
-var quit: bool
-var quiet: bool
-var held: text
-var holding: bool
-
-# ---------------------------------------------------------------- evaluation
-# Middlegame and endgame scores for each piece and square, from simple formulas
-#                       pawn knight bishop rook queen king none
-table VALUE[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
-table PHASE[p: Piece]: int = [0, 1, 1, 2, 4, 0, 0]
-
-fn centre(s: int): int
-  min(s & 7, 7 - (s & 7)) -> f
-  min(s >> 3, 7 - (s >> 3)) -> r
-  return f + r            # 0 in a corner, 6 in the centre
-end
-fn mid_score(p: Piece, s: int): int
-  s & 7 -> f
-  s >> 3 -> r
-  if p == PAWN then return 85 + r * 3 + (if (f == 3 or f == 4) and r >= 2 then 6 * min(r, 4) else 0) - (if (f == 3 or f == 4) and r == 1 then 12 else 0)
-  if p == KNIGHT then return 300 + centre(s) * 9 - (if r == 0 then 12 else 0)
-  if p == BISHOP then return 325 + centre(s) * 5 - (if r == 0 then 14 else 0)
-  if p == ROOK then return 470 + (if r == 6 then 18 else 0) + (if f == 3 or f == 4 then 8 else 0)
-  if p == QUEEN then return 960 + centre(s) * 2
-  return (if r == 0 then 0 else -25 * r) + (if f == 6 or f == 2 or f == 1 then 30 else if f == 3 or f == 4 then -18 else 5)
-end
-fn end_score(p: Piece, s: int): int
-  s >> 3 -> r
-  if p == PAWN then return 100 + r * r * 3
-  if p == KNIGHT then return 280 + centre(s) * 8
-  if p == BISHOP then return 310 + centre(s) * 4
-  if p == ROOK then return 530 + r * 2
-  if p == QUEEN then return 960 + centre(s) * 7
-  return centre(s) * 12 - 30
-end
-table MID[c: Side, p: NONE, s: 64]: i16 = mid_score(p, s ^ 56 * c)
-table END[c: Side, p: NONE, s: 64]: i16 = end_score(p, s ^ 56 * c)
-
-fn ahead(c: Side, s: int, wide: int): bits
-  0 -> r: bits
-  each q in 0 upto 64
-    abs((q & 7) - (s & 7)) -> df
-    (if c == WHITE then (q >> 3) - (s >> 3) else (s >> 3) - (q >> 3)) -> dr
-    if dr > 0 and df <= wide then bit(q) ->| r
-  end
-  return r
-end
-table PASSED[c: Side, s: 64]: bits = ahead(c, s, 1)
-table SHIELD[c: Side, s: 64]: bits = ahead(c, s, 1) & (KING_AT[s] | (if c == WHITE then KING_AT[s] << 8 else KING_AT[s] >> 8))
-
-# Adds one side's score to mg, eg and phase
-fn side_eval[us: Side](b: Board, var mg: int, var eg: int, var phase: int)
-  const them = 1 - us
-  b.side[us] -> mine
-  mine | b.side[them] -> occ
-  b.piece[PAWN] & mine -> pawns
-  b.piece[PAWN] & b.side[them] -> tp
-  first(b.piece[KING] & b.side[them]) -> tk
-  KING_AT[tk] -> zone
-  (if us == WHITE then (tp & ~FILE_A) >> 9 | (tp & ~FILE_H) >> 7 else (tp & ~FILE_A) << 7 | (tp & ~FILE_H) << 9) -> guarded
-  ~(mine | guarded) -> free
-  0 -> attack
-  each p in PAWN to KING
-    each s in b.piece[p] & mine
-      MID[us, p, s] ->+ mg
-      END[us, p, s] ->+ eg
-      PHASE[p] ->+ phase
-      if p == PAWN
-        (if us == WHITE then s >> 3 else 7 - (s >> 3)) -> r
-        if PASSED[us, s] & tp == 0
-          r * r * 2 ->+ mg
-          r * r * 5 ->+ eg
-        end
-        if PAWN_AT[them, s] & pawns
-          8 ->+ mg
-          6 ->+ eg
-        end
-        if FILE_A << (s & 7) & pawns & ~bit(s) then 8 ->- eg
-      else if p != KING
-        (if p == KNIGHT then KNIGHT_AT[s] else if p == BISHOP then bishop(s, occ) else if p == ROOK then rook(s, occ) else bishop(s, occ) | rook(s, occ)) -> a
-        count(a & free) -> m
-        (if p == QUEEN then m else if p == ROOK then m * 2 else m * 4) ->+ mg
-        (if p == QUEEN then m * 2 else m * 4) ->+ eg
-        count(a & zone) * (if p == QUEEN then 4 else if p == ROOK then 3 else 2) ->+ attack
-        if p == ROOK and FILE_A << (s & 7) & pawns == 0
-          (if FILE_A << (s & 7) & tp == 0 then 25 else 12) ->+ mg
-          8 ->+ eg
-        end
-      end
-    end
-  end
-  if count(b.piece[BISHOP] & mine) >= 2
-    25 ->+ mg
-    45 ->+ eg
-  end
-  attack * attack / 2 + attack * 2 ->+ mg
-  count(SHIELD[us, first(b.piece[KING] & mine)] & pawns) * 11 ->+ mg
-end
-
-fn classic[us: Side](b: Board): int
-  0 -> mg
-  0 -> eg
-  0 -> phase
-  side_eval[us](b, mg, eg, phase)
-  0 -> mg2
-  0 -> eg2
-  side_eval[1 - us](b, mg2, eg2, phase)
-  min(phase, 24) -> ph
-  return ((mg - mg2) * ph + (eg - eg2) * (24 - ph)) / 24 + 12
-end
-
-# ---------------------------------------------------------------- neural network
-# 768 inputs -> 2 x 256 -> 1 of 8 (by how many pieces are left), trained by train.c on games from selfplay.drift
-const HIDDEN = 256
-struct Net
-  input: i16[768, HIDDEN]
-  bias: i16[HIDDEN]
-  out: i16[8, 2, HIDDEN]
-  out_bias: i32[8]
-end
-var net: Net = file "net.bin"
-const NEURAL = 1                        # 0 goes back to the hand-made evaluation
-
-# Keeps the first layer up to date for each ply, adding and subtracting only what changed.
-# `old` can be any earlier position, not just the one before, so compare everything a row depends on
-follow view(b: Board)
-  rows net.input
-  start net.bias
-  plies 128
-  changed old
-    b.side[0] ^ old.side[0] -> d
-    each p in PAWN to KING
-      b.piece[p] ^ old.piece[p] ->| d
-    end
-    return d
-  end
-  row s
-    b.at[s] -> p
-    if p == NONE then return -1
-    (if b.side[who] & bit(s) then p else p + 6) -> kind
-    return kind * 64 + (s ^ 56 * who)
-  end
-end
-
-fn evaluate[us: Side](b: Board, ply: int): int
-  if NEURAL == 0 then return classic[us](b)
-  view_at(b, ply)
-  (count(b.side[0] | b.side[1]) - 2) * 8 / 31 -> k
-  sum(i16(clamp(view_sum[ply, us], 0, 255) * net.out[k, 0]) * clamp(view_sum[ply, us], 0, 255)) -> x
-  sum(i16(clamp(view_sum[ply, 1 - us], 0, 255) * net.out[k, 1]) * clamp(view_sum[ply, 1 - us], 0, 255)) -> y
-  return clamp(int((i64(x) + y + i64(net.out_bias[k]) * 255) * 400 / (255 * 255 * 64)), -20000, 20000)
-end
-
-# ---------------------------------------------------------------- search
-
-# Looks for "stop" while thinking
-fn told_to_stop(): bool
-  if quiet or holding or not input_ready() then return no   # bench never listens
-  read_line() -> l
-  word(l, 0) -> w
-  if w == "isready" then say("readyok")
-  if not input_open() or w == "quit"
-    yes -> quit
-    return yes
-  end
-  if w != "stop" and w != "isready" and w != ""
-    l -> held             # keep other commands for after the search
-    yes -> holding
-  end
-  return w == "stop"
-end
-
-# past[n - 1] is this position; look for the same one since the last capture or pawn move
-fn repeated(b: Board, n: int): bool
-  n - 2 -> i
-  max(0, n - b.fifty) -> low
-  while i >= low
-    if past[i] == b.key then return yes
-    2 ->- i
-  end
-  return no
-end
-
-fn noisy(b: Board, m: int): bool = b.at[m >> 6 & 63] != NONE or m >> 12 >= 8 or m >> 12 == EN_PASSANT
-
-fn move_score(b: Board, m: int, ply: int): int
-  int(b.at[m >> 6 & 63]) -> taken
-  m >> 12 -> flag
-  if taken != NONE or flag >= 8 or flag == EN_PASSANT
-    (if wins(b, m, 0) then 1 << 24 else -(1 << 24)) -> base        # losing captures go last
-    return base + VALUE[taken] * 64 - VALUE[b.at[m & 63]] + (if flag >= 8 then VALUE[Piece(flag - 8)] * 64 else 0)
-  end
-  if m == killer[ply, 0] then return (1 << 23) + 1
-  if m == killer[ply, 1] then return 1 << 23
-  return hist[b.turn, m & 63, m >> 6 & 63]
-end
-
-# Moves the best remaining move to position i
-fn next_move(var l: Moves, var s: i32[256], i: int): int
-  i -> best
-  each j in i + 1 upto l.n
-    if s[j] > s[best] then j -> best
-  end
-  int(l.m[best]) -> m
-  s[best] -> v
-  l.m[i] -> l.m[best]
-  s[i] -> s[best]
-  m -> l.m[i]
-  v -> s[i]
-  return m
-end
-
+# Follows captures until things are calm, so a score is never taken in the middle of an exchange
 fn quiesce[us: Side](b: Board, alpha: int, beta: int, ply: int): int
   if think_stop then return 0
   if ply >= MAX_PLY then return evaluate[us](b, ply)
@@ -248,11 +34,11 @@ fn quiesce[us: Side](b: Board, alpha: int, beta: int, ply: int): int
   best -> stand
   raw var s: i32[256]
   each i in 0 upto l.n
-    move_score(b, int(l.m[i]), ply) -> s[i]
+    order_score(b, int(l.m[i]), ply) -> s[i]
   end
   each i in 0 upto l.n
-    next_move(l, s, i) -> m
-    if not checked and m >> 12 < 8 and stand + VALUE[b.at[m >> 6 & 63]] + (tune 270 in 50 to 400) < a and m >> 12 != EN_PASSANT then skip
+    order_next(l, s, i) -> m
+    if not checked and m >> 12 < 8 and stand + ORDER_VALUE[b.at[m >> 6 & 63]] + (tune 270 in 50 to 400) < a and m >> 12 != EN_PASSANT then skip
     if not checked and s[i] < 0 then stop   # only losing captures are left
     b -> next
     play[us](next, m)
@@ -267,12 +53,6 @@ fn quiesce[us: Side](b: Board, alpha: int, beta: int, ply: int): int
   return best
 end
 
-table REDUCE[d: 64, n: 64]: int = reduction(d, n)
-fn reduction(d: int, n: int): int
-  if d < 3 or n < 3 then return 0
-  return (last(bits(d)) * 10 + (d & 7)) * (last(bits(n)) * 10 + (n & 7)) / (tune 357 in 200 to 1200) + 1
-end
-
 search think(b: Board)
   memory b.key, SLOTS                   # remembers positions already searched
   win MATE - 500                        # scores above this are forced mates
@@ -281,7 +61,7 @@ search think(b: Board)
   end
   play m
     play[us](b, m)
-    b.key -> past[game_n + ply]
+    uci_moved(b, ply)
   end
   leaf
     return quiesce[us](b, alpha, beta, ply)
@@ -290,7 +70,7 @@ search think(b: Board)
     return if checked then ply - MATE else 0
   end
   draw
-    return b.fifty >= 100 or ply >= MAX_PLY or repeated(b, game_n + ply)
+    return ply >= MAX_PLY or uci_drawn(b, ply)
   end
   check
     return in_check[us](b)
@@ -311,58 +91,34 @@ search think(b: Board)
     1 - us -> b.turn
     NO_EP -> b.ep
     0 -> b.fifty
-    b.key -> past[game_n + ply]
+    uci_moved(b, ply)
     return yes
   end
   order m
-    return move_score(b, m, ply)
+    return order_score(b, m, ply)
   end
   drop m                                # late quiet moves with little hope
     if pv == 1 or checked or depth > 6 or best <= -MATE + 500 then return no
-    if noisy(b, m) then return not wins(b, m, -(tune 89 in 30 to 250) * depth)
+    if order_noisy(b, m) then return not wins(b, m, -(tune 89 in 30 to 250) * depth)
     if depth <= 5 and not wins(b, m, -(tune 46 in 10 to 150) * depth) then return yes
     if depth > 5 then return no
     return nth > (tune 7 in 1 to 40) + depth * depth * 2 or static + (tune 34 in 0 to 300) + (tune 70 in 30 to 200) * depth <= alpha
   end
   reduce m
-    if checked or noisy(b, m) then return 0
-    return REDUCE[min(depth, 63), min(nth, 63)] - pv - (if m == killer[ply, 0] or m == killer[ply, 1] then 1 else 0)
+    return if checked then 0 else order_late(b, m, depth, nth, ply) - pv
   end
   learn m                               # remember which quiet moves refute things
-    if noisy(b, refuter) or noisy(b, m) then return
-    min(depth * depth, 400) -> bonus
-    hist[us, m & 63, m >> 6 & 63] -> h
-    if good
-      if m != killer[ply, 0]
-        killer[ply, 0] -> killer[ply, 1]
-        m -> killer[ply, 0]
-      end
-      bonus * 32 - h * bonus / 512 -> change
-      change ->+ hist[us, m & 63, m >> 6 & 63]
-    else
-      bonus * 32 + h * bonus / 512 ->- hist[us, m & 63, m >> 6 & 63]
-    end
+    order_learn(b, m, good, refuter, depth, ply)
   end
-  begin                                 # each thread, before it starts. History is kept from move to move
-    0 -> killer
-    each i in 0 upto game_n
-      game[i] -> past[i]
-    end
+  begin                                 # each thread, before it starts
+    order_begin()
   end
   halt
-    return (node_limit > 0 and think_nodes * threads >= node_limit) or told_to_stop()
+    return uci_stop(think_nodes)
   end
   report                                # after each finished depth
-    if quiet then return
-    write("info depth ", depth, " score ")
-    if score > MATE - 500
-      write("mate ", (MATE - score + 1) / 2)
-    else if score < 500 - MATE
-      write("mate ", -(MATE + score) / 2)
-    else
-      write("cp ", score)
-    end
-    write(" nodes ", nodes * threads, " nps ", nodes * threads * 1000 / u64(max(ms, 1)), " time ", ms)
+    if uci_quiet then return
+    uci_info_start(depth, score, nodes, ms)
     best_line(depth)
     say("")
   end
@@ -371,11 +127,11 @@ end
 # Before a new game
 fn forget()
   think_forget()
-  0 -> hist
+  order_forget()
 end
 
 fn best_line(limit: int)
-  root -> b
+  uci_board -> b
   write(" pv")
   each i in 0 upto limit
     think_recall(b) -> m
@@ -393,14 +149,13 @@ fn best_line(limit: int)
   end
 end
 
-# Thinks about the root position. The best move is then in think_move.
+# Thinks about uci_board. The best move is then in think_move.
 fn start(depth: int, soft: i64, hard: i64): int
-  think_deepen[root.turn, PVS](root, depth, soft, hard, threads) -> score
+  think_deepen[uci_board.turn, PVS](uci_board, depth, soft, hard, uci_threads) -> score
   if think_move == 0      # stopped before anything was finished: any legal move will do
     var l: Moves
-    legal_moves(root, l)
+    legal_moves(uci_board, l)
     if l.n > 0 then int(l.m[0]) -> think_move
   end
   return score
 end
-

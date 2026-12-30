@@ -3,77 +3,17 @@
 #   ./engine bench      fixed-depth test: node count and speed
 use "brain.drift"
 
-# ---------------------------------------------------------------- UCI
-
-fn position(l: text)
-  2 -> i
-  if word(l, 1) == "fen"
-    set_fen(root, l, 2)
-    8 -> i
-  else
-    set_start(root)
-  end
-  root.key -> game[0]
-  1 -> game_n
-  if word(l, i) != "moves" then return
-  1 ->+ i
-  while char(word(l, i), 0) != 0 and game_n < 850
-    if not play_text(root, word(l, i)) then return
-    root.key -> game[game_n]
-    1 ->+ game_n
-    1 ->+ i
-  end
-end
-
-fn go(l: text)
-  1000000000 -> soft_ms: i64
-  1000000000 -> hard_ms: i64
-  100 -> max_depth
-  0 -> node_limit
-  0 -> left: i64
-  0 -> inc: i64
-  30 -> togo: i64
-  1 -> i
-  while char(word(l, i), 0) != 0
-    word(l, i) -> w
-    number(word(l, i + 1)) -> n
-    if w == "depth" then int(clamp(n, 1, 100)) -> max_depth
-    if w == "nodes" then n -> node_limit
-    if w == "movetime"
-      n -> soft_ms
-      max(n - 10, 1) -> hard_ms
-    end
-    if (w == "wtime" and root.turn == WHITE) or (w == "btime" and root.turn == BLACK) then n -> left
-    if (w == "winc" and root.turn == WHITE) or (w == "binc" and root.turn == BLACK) then n -> inc
-    if w == "movestogo" then clamp(n, 2, 30) -> togo
-    1 ->+ i
-  end
-  if left > 0
-    left / togo + inc * 3 / 4 -> share
-    share / 2 -> soft_ms
-    max(min(share * 3, left / 3), 1) -> hard_ms
-  end
-  start(max_depth, soft_ms, hard_ms)
-  write("bestmove ")
-  if think_move == 0
-    say("0000")
-  else
-    write_move(think_move)
-    say("")
-  end
-end
-
 fn bench()
-  yes -> quiet
+  yes -> uci_quiet
   0 -> all: u64
   clock_ms() -> begin
   each i in 0 upto 5
-    if i == 0 then set_start(root)
-    if i == 1 then set_fen(root, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 0)
-    if i == 2 then set_fen(root, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 0)
-    if i == 3 then set_fen(root, "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R w KQ - 0 8", 0)
-    if i == 4 then set_fen(root, "2r3k1/1q3ppp/p2bpn2/1p6/3P4/P1NB4/1P2QPPP/3R2K1 b - - 0 1", 0)
-    0 -> game_n
+    if i == 0 then set_start(uci_board)
+    if i == 1 then set_fen(uci_board, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 0)
+    if i == 2 then set_fen(uci_board, "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 0)
+    if i == 3 then set_fen(uci_board, "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R w KQ - 0 8", 0)
+    if i == 4 then set_fen(uci_board, "2r3k1/1q3ppp/p2bpn2/1p6/3P4/P1NB4/1P2QPPP/3R2K1 b - - 0 1", 0)
+    0 -> uci_count
     start(12, 1000000000, 1000000000)
     think_total ->+ all
   end
@@ -82,26 +22,13 @@ fn bench()
 end
 
 fn main()
-  set_start(root)
   if arg(0) == "bench"
     bench()
     return
   end
-  while (input_open() or holding) and not quit
-    (if holding then held else read_line()) -> l
-    no -> holding
-    word(l, 0) -> w
-    if w == "uci"
-      say("id name Drift 2")
-      say("id author made with Drift")
-      say("option name Threads type spin default 1 min 1 max 256")
-      say("uciok")
-    end
-    if w == "isready" then say("readyok")
-    if w == "ucinewgame" then forget()
-    if w == "setoption" and word(l, 2) == "Threads" then int(clamp(number(word(l, 4)), 1, 256)) -> threads
-    if w == "position" then position(l)
-    if w == "go" then go(l)
-    if w == "quit" then return
+  while uci_go("Drift 2")
+    if uci_new_game then forget()
+    start(uci_depth, uci_soft, uci_hard)
+    uci_answer(think_move)
   end
 end
