@@ -306,7 +306,7 @@ cc -O3 -march=native -ffast-math train.c -o train -lm -lpthread
 ./train net.bin 30 games1.txt
 ```
 
-No graphics card needed for a network this small. `selfplay` uses the current engine, so a better network makes better games for the next one. The current network learnt from 40 million positions.
+No graphics card needed for a network this small. `selfplay` uses the current engine, so a better network makes better games for the next one. The current network learnt from 63 million positions.
 
 ## Measured speed
 
@@ -350,6 +350,7 @@ How it got stronger on 30 December 2026, each step measured with `match` at 5000
 | The same, with 10 million new positions | +29 | +16 to +42 | 1300 |
 | Tuned again | +14 | +4 to +23 | 2400 |
 | Network trained on 40 million positions (31 December) | +42 | +26 to +58 | 774 |
+| Network trained on 63 million positions (31 December) | +25 | +13 to +38 | 1480 |
 
 Tried and left out, because they didn't clearly help: scoring moves by the move before, reducing by history, and a deeper null move.
 
@@ -373,13 +374,14 @@ These don't simply add up: beating your own older versions overstates progress, 
 
 **About 3,200 on the CCRL Blitz scale**, measured against [Stash](https://github.com/mhouppin/stash-bot), an open-source engine with rated versions ([list of 25 December 2026](https://computerchess.org.uk/404/rating_list_all.html)). 60 games against each, 8 seconds plus 0.08 per move, one thread, random balanced openings played from both sides:
 
-| Opponent | Rating | 30 December | 31 December, new network | Drift's rating from that |
-|---|---|---|---|---|
-| Stash 27 | 3049 | 34 / 60 | 39 / 60 | 3157 |
-| Stash 30 | 3153 | 33.5 / 60 | 35 / 60 | 3211 |
-| Stash 33 | 3273 | 19 / 60 | 28 / 60 | 3250 |
+| Opponent | Rating | 30 December | 31 December, 40 million positions | 63 million positions (now) | Drift's rating now |
+|---|---|---|---|---|---|
+| Stash 27 | 3049 | 34 / 60 | 39 / 60 | 39 / 60 | 3157 |
+| Stash 30 | 3153 | 33.5 / 60 | 35 / 60 | 40 / 60 | 3273 |
+| Stash 33 | 3273 | 19 / 60 | 28 / 60 | 26 / 60 | 3226 |
+| **Average** | | 3143 | 3206 | **3219** | |
 
-The average was 3143 the day before and is 3206 now. This is an estimate, not an official rating: the games are much faster than CCRL's, all opponents come from one engine family, and with 180 games the average alone can be off by about 35 points either way.
+The last step up, from 3206 to 3219, is too small for these games to prove; the direct match in the table above is the evidence for it. This is an estimate, not an official rating: the games are much faster than CCRL's, all opponents come from one engine family, and with 180 games the average alone can be off by about 35 points either way.
 
 Against Stockfish 19 (the "lite" WebAssembly build, one thread, 0.1 s per move):
 
