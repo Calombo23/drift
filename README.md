@@ -358,6 +358,7 @@ How it got stronger on 30 December 2026, each step measured with `match` at 5000
 | Network trained on 40 million positions (31 December) | +42 | +26 to +58 | 774 |
 | Network trained on 63 million positions (31 December) | +25 | +13 to +38 | 1480 |
 | Network 512 wide, trained on 81 million positions (31 December). On the clock, so its lower speed counts | +21 | +10 to +32 | 1300 |
+| Same moves, about 30% faster (1 January). On the clock | +50 | +32 to +68 | 362 |
 
 Tried and left out, because they didn't clearly help: scoring moves by the move before, reducing by history, and a deeper null move.
 
@@ -388,7 +389,7 @@ These don't simply add up: beating your own older versions overstates progress, 
 | Stash 33 | 3273 | 19 / 60 | 28 / 60 | 26 / 60 | 29 / 60 | 3261 |
 | **Average** | | 3143 | 3206 | 3219 | **3260** | |
 
-Single steps between columns are too small for these games to prove; the direct matches in the table above are the evidence for those. This is an estimate, not an official rating: the games are much faster than CCRL's, all opponents come from one engine family, and with 180 games the average alone can be off by about 35 points either way.
+These games were played before the engine became about 30% faster on 1 January, so it should be a little stronger now. Single steps between columns are too small for these games to prove; the direct matches in the table above are the evidence for those. This is an estimate, not an official rating: the games are much faster than CCRL's, all opponents come from one engine family, and with 180 games the average alone can be off by about 35 points either way.
 
 Against Stockfish 19 (the "lite" WebAssembly build, one thread, 0.1 s per move):
 

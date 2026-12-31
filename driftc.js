@@ -391,13 +391,38 @@ fn ${id}__apply[who: int](b: ${S}, from: int, ply: int, diff: bits)
   else if na == 2 and ns == 2
     ${id}_sum[from, who] + ROWS_[add[0]] + ROWS_[add[1]] - ROWS_[sub[0]] - ROWS_[sub[1]] -> ${id}_sum[ply, who]
   else
-    if from != ply then ${id}_sum[from, who] -> ${id}_sum[ply, who]
-    each i in 0 upto na
-      ROWS_[add[i]] ->+ ${id}_sum[ply, who]
+    0 -> i
+    0 -> j
+    from -> old   # where the last step left its result
+    while na - i >= 2 and ns - j >= 2
+      ${id}_sum[old, who] + ROWS_[add[i]] + ROWS_[add[i + 1]] - ROWS_[sub[j]] - ROWS_[sub[j + 1]] -> ${id}_sum[ply, who]
+      2 ->+ i
+      2 ->+ j
+      ply -> old
     end
-    each i in 0 upto ns
-      ROWS_[sub[i]] ->- ${id}_sum[ply, who]
+    if na - i >= 1 and ns - j >= 2
+      ${id}_sum[old, who] + ROWS_[add[i]] - ROWS_[sub[j]] - ROWS_[sub[j + 1]] -> ${id}_sum[ply, who]
+      1 ->+ i
+      2 ->+ j
+      ply -> old
     end
+    while na - i >= 1 and ns - j >= 1
+      ${id}_sum[old, who] + ROWS_[add[i]] - ROWS_[sub[j]] -> ${id}_sum[ply, who]
+      1 ->+ i
+      1 ->+ j
+      ply -> old
+    end
+    while i < na
+      ${id}_sum[old, who] + ROWS_[add[i]] -> ${id}_sum[ply, who]
+      1 ->+ i
+      ply -> old
+    end
+    while j < ns
+      ${id}_sum[old, who] - ROWS_[sub[j]] -> ${id}_sum[ply, who]
+      1 ->+ j
+      ply -> old
+    end
+    if old != ply then ${id}_sum[old, who] -> ${id}_sum[ply, who]
   end
 end
 fn ${id}_at(b: ${S}, ply: int)
@@ -611,6 +636,10 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
   ${on('draw', `if how != MINIMAX and ply > 0
     if ${ask('draw', 'ply')} then return 0
   end`)}
+  # Before the hash table is read: its entry is still on the way from memory, so this fills the wait
+  ${on('check', `${ask('check')} -> checked`)}
+  ${on('estimate', `0 -> static
+  if how != MINIMAX and pv == 0${P.check ? ' and not checked' : ''} then ${ask('estimate', 'ply')} -> static`)}
   ${on('memory', `${id}__key(b) -> key
   ${id}__slot(b) -> at
   if how != MINIMAX
@@ -625,10 +654,7 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
       end
     end
   end`)}
-  ${on('check', `${ask('check')} -> checked`)}
   ${on('extend', `if how != MINIMAX then ${ask('extend', 'depth', 'ply', 'hint', ...(P.check ? ['checked'] : []))} ->+ depth`)}
-  ${on('estimate', `0 -> static
-  if how != MINIMAX and pv == 0${P.check ? ' and not checked' : ''} then ${ask('estimate', 'ply')} -> static`)}
   ${on('cut', `if how != MINIMAX and pv == 0
     ${ask('cut', 'depth', 'ply', 'alpha', 'beta', ...knownArgs)} -> c
     if c != ${NO_CUT} then return c
@@ -647,7 +673,7 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
   ${ask('moves', 'l')}
   int(l.n) -> n
   if n == 0 then return ${ask('none', 'ply', ...(P.check ? ['checked'] : []))}
-  ${sorted ? `raw var s: i32[LIST_SIZE]
+  ${sorted ? `raw var s: i32[(LIST_SIZE + 15) / 16 * 16]
   if how != MINIMAX
     each i in 0 upto n
       int(l.m[i]) -> m
@@ -659,10 +685,7 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
   0 -> best_move
   each i in 0 upto n
     ${sorted ? `if how != MINIMAX
-      i -> top
-      each j in i + 1 upto n
-        if s[j] > s[top] then j -> top
-      end
+      __highest(s, i, n) -> top
       l.m[top] -> hold
       s[top] -> score
       l.m[i] -> l.m[top]
@@ -895,6 +918,7 @@ function compile(decls, opt = {}) {
     pdep: [2, ([a, b], l) => ({ t: 'bits', c: `dr_pdep(${scalar(a, l).c}, ${asBits(b, l)})` })],
     mulhi: [2, ([a, b], l) => ({ t: 'u64', c: opt.web ? `dr_mulhi(${scalar(a, l).c}, ${scalar(b, l).c})` : `((uint64_t)(((unsigned __int128)${scalar(a, l).c} * ${scalar(b, l).c}) >> 64))` })],
     prefetch: [1, ([a], l) => a.lv ? { t: 'void', c: `__builtin_prefetch(&${a.c})` } : fail('prefetch needs a stored value', l)],
+    __highest: [3, ([s, i, n], l) => ({ t: 'i32', c: `dr_highest(${s.c}, ${scalar(i, l).c}, ${scalar(n, l).c})` })],
     min: [2, two('MIN')], max: [2, two('MAX')],
     clamp: [3, (a, l) => lift(a, l, ([x, lo, hi]) => {
       x = scalar(x, l); lo = scalar(lo, l); hi = scalar(hi, l);
@@ -1386,6 +1410,30 @@ static __attribute__((unused)) const char *dr_word(const char *s, int i) { stati
 static __attribute__((unused)) void dr_huge(void *p, size_t n) {
 #ifdef MADV_HUGEPAGE
   madvise(p, n, MADV_HUGEPAGE);
+#endif
+}
+/* Where the highest of s[i] to s[n - 1] is, the first one if several are equal. s is 64-byte aligned, in blocks of 16 */
+#ifdef __SSE4_1__
+#include <immintrin.h>
+#endif
+static inline __attribute__((unused)) int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) {
+#if defined(__AVX2__)
+  int32_t b = i & ~7; __m256i least = _mm256_set1_epi32(INT32_MIN), at = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), best = least;
+  __m256i skip = _mm256_cmpgt_epi32(_mm256_set1_epi32(i & 7), at);
+  for (int32_t j = b; j < n; j += 8) {
+    __m256i x = _mm256_blendv_epi8(_mm256_load_si256((const __m256i *)(s + j)), least, skip); skip = _mm256_setzero_si256();
+    if (j + 8 > n) x = _mm256_blendv_epi8(least, x, _mm256_cmpgt_epi32(_mm256_set1_epi32(n - j), at));
+    best = _mm256_max_epi32(best, x);
+  }
+  __m128i m = _mm_max_epi32(_mm256_castsi256_si128(best), _mm256_extracti128_si256(best, 1)); m = _mm_max_epi32(m, _mm_shuffle_epi32(m, 0x4e)); m = _mm_max_epi32(m, _mm_shuffle_epi32(m, 0xb1));
+  __m256i top = _mm256_broadcastd_epi32(m);
+  uint32_t hit = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_load_si256((const __m256i *)(s + b)), top))) >> (i & 7) << (i & 7);
+  while (!hit) { b += 8; hit = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_load_si256((const __m256i *)(s + b)), top))); }
+  return b + __builtin_ctz(hit);
+#else
+  int32_t top = i, v = s[i];
+  for (int32_t j = i + 1; j < n; j++) { bool more = s[j] > v; v = more ? s[j] : v; top = more ? j : top; }
+  return top;
 #endif
 }`;
 const PARALLEL = `#ifdef __wasm__

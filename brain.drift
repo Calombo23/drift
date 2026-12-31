@@ -100,9 +100,9 @@ search think(b: Board)
   drop m                                # late quiet moves with little hope
     if pv == 1 or checked or depth > 6 or best <= -MATE + 500 then return no
     if order_noisy(b, m) then return not wins(b, m, -(tune 89 in 30 to 250) * depth)
-    if depth <= 5 and not wins(b, m, -(tune 46 in 10 to 150) * depth) then return yes
     if depth > 5 then return no
-    return nth > (tune 7 in 1 to 40) + depth * depth * 2 or static + (tune 34 in 0 to 300) + (tune 70 in 30 to 200) * depth <= alpha
+    if nth > (tune 7 in 1 to 40) + depth * depth * 2 or static + (tune 34 in 0 to 300) + (tune 70 in 30 to 200) * depth <= alpha then return yes
+    return not wins(b, m, -(tune 46 in 10 to 150) * depth)   # the slowest test, so it comes last
   end
   reduce m
     return if checked then 0 else order_late(b, m, depth, nth, ply) - pv

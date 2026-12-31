@@ -48,6 +48,7 @@ static int64_t __builtin_llabs(int64_t x) { return (x ^ (x >> 63)) - (x >> 63); 
 static int64_t dr_at(int64_t i, int64_t n, const char *f, int32_t l) { if (i < 0 || i >= n) { outside(i, n, f, l); } return i; }
 static void dr_lost(void) { text("A value in [ ] is outside its range"); chr(10); die(); }
 static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i < n) { return l[i]; } return "?"; }
+static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top = i; for (int32_t j = i + 1; j < n; j++) { if (s[j] > s[top]) { top = j; } } return top; }
 `;
   const IO = 1024, DATA = 80 * 1024, STACK = 16 << 20;
 
