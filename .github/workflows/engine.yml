@@ -1,0 +1,47 @@
+# Builds ready-to-use engine files, so people who only want to play need no Node.js or gcc.
+# They appear at the bottom of the run's page in the Actions tab. Attach them to a release by hand.
+name: Engine files
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['.github/workflows/engine.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, system: windows, exe: .exe, cc: gcc }
+          - { os: ubuntu-latest, system: linux, exe: '', cc: gcc -static }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build
+        run: |
+          mkdir -p files/drift-${{ matrix.system }}
+          node driftc.js build engine.drift -o files/drift-${{ matrix.system }}/drift${{ matrix.exe }} --cc "${{ matrix.cc }}" --arch x86-64-v3 --pgo bench
+          node driftc.js build engine.drift -o files/drift-${{ matrix.system }}/drift-older-pc${{ matrix.exe }} --cc "${{ matrix.cc }}" --arch x86-64-v2 --pgo bench
+          cp LICENSE files/drift-${{ matrix.system }}/LICENSE.txt
+          cp release/README.txt files/drift-${{ matrix.system }}/README.txt
+      - name: Both must search exactly the same positions
+        run: |
+          cd files/drift-${{ matrix.system }}
+          for e in drift drift-older-pc; do ./$e${{ matrix.exe }} bench | tail -1 | tee $e.log; done
+          test "$(cut -d' ' -f1 drift.log)" = "$(cut -d' ' -f1 drift-older-pc.log)"
+          printf 'uci\nisready\nposition startpos moves e2e4\ngo movetime 300\n' > in.log
+          (cat in.log; sleep 2; echo quit) | ./drift${{ matrix.exe }} | tee out.log
+          grep -q uciok out.log && grep -q '^bestmove' out.log
+          rm *.log; ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drift-${{ matrix.system }}
+          path: files
