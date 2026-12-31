@@ -1,6 +1,9 @@
 # Drift 2: a language for chess engines
 
 [![Tests](https://github.com/Calombo23/drift/actions/workflows/test.yml/badge.svg)](https://github.com/Calombo23/drift/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/Calombo23/drift?label=Release&color=blue)](https://github.com/Calombo23/drift/releases/latest)
+[![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(Intel)-lightgrey)](#which-computers)
 
 ## [Try Drift in your browser](https://claude.ai/artifact/YZrTKb3kFpu9jtHQCMvVh6)
 
@@ -12,7 +15,7 @@ Drift 2 turns `.drift` files into native programs. It keeps the left-to-right ar
 
 ## Start
 
-You need Node.js and gcc or clang.
+[Download the latest release](https://github.com/Calombo23/drift/releases/latest) and unzip it. You need Node.js and gcc or clang.
 
 ```
 node driftc.js test                                       check that everything works (about a minute)
@@ -38,7 +41,7 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 | `--cc clang` | Picks the C compiler. gcc is the default |
 | `--arch x86-64-v3` | Builds for other computers. The default fits only processors like yours |
 
-**Which computers?**
+### Which computers?
 
 | System | State |
 |---|---|
