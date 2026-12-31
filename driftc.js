@@ -783,7 +783,7 @@ function compile(decls, opt = {}) {
   const HOW = ['MINIMAX', 'ALPHABETA', 'PVS'], searches = decls.filter(d => d.k === 'search');
   decls = decls.flatMap(d => d.k === 'search' ? expandSearch(d, decls) : d.k === 'follow' ? expandFollow(d, opt.check) : [d]);
   const enums = new Map(), structs = new Map(), consts = new Map(), globals = new Map(), fns = new Map(), done = new Map(), queue = [];
-  const protos = [], bodies = [], heads = [], init = [];
+  const protos = [], bodies = [], heads = [], owns = [], init = [];
   let uid = 0, fn = null, usesPar = false;
   const wide = i => { opt.simd = true; return i; }; // the program has SIMD loops
   const known = new Map();
@@ -1241,7 +1241,11 @@ function compile(decls, opt = {}) {
       }
       const c = `g_${d.id}`, big = isArr(t) && t.dims.reduce((a, b) => a * b, 1) >= 1 << 18;
       globals.set(d.id, { t, c, lv: true, mut: d.k === 'global', shared: d.kind === 'shared' });
-      heads.push(`static ${d.kind === 'own' ? '_Thread_local ' : ''}_Alignas(${big && d.kind !== 'own' ? 'DR_BIG' : isArr(t) || isStruct(t) ? 64 : 8}) ${cdecl(t, c)}${d.k === 'global' && d.e ? ` = ${num(kint(d.e, null, 'A starting value'))}` : ''};`);
+      const own = d.kind === 'own', first = d.k === 'global' && d.e ? num(kint(d.e, null, 'A starting value')) : '';
+      const decl = `_Alignas(${big && !own ? 'DR_BIG' : isArr(t) || isStruct(t) ? 64 : 8}) ${cdecl(t, c)}`;
+      if (own) owns.push({ c, decl, first });
+      const full = `static ${own ? '_Thread_local ' : ''}${decl}${first && ` = ${first}`};`;
+      heads.push(own && !opt.web ? `#ifndef DR_OWN_BLOCK\n${full}\n#endif` : full);
       if (big && d.kind !== 'own') init.push(`dr_huge(${c}, sizeof(${c}));`);
     }
   } catch (e) { note(e); }
@@ -1283,10 +1287,31 @@ function compile(decls, opt = {}) {
   empty();
   stopIfWrong();
   if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${main.c}();\n}`].join('\n');
-  return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ...protos, ...bodies,
-    `int main(int argc, char **argv) {\ndr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${init.join('\n')}\n${main.c}();\nreturn 0;\n}`].join('\n');
+  return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ownBlock(owns), ...protos, ...bodies,
+    `int main(int argc, char **argv) {\ndr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\ndr_own_start();\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${init.join('\n')}\n${main.c}();\nreturn 0;\n}`].join('\n');
 }
 
+// "own" variables: each thread has its own copy. gcc for Windows reaches those through a slow function call every
+// time, so there they sit together in one block, and its address is read straight from the thread's own record.
+// (Not with inline assembly: gcc then stops using vector instructions in every loop around it.)
+const ownBlock = owns => `#ifdef DR_OWN_BLOCK
+struct dr_own { ${owns.map(o => `${o.decl};`).join(' ')} _Alignas(64) char end_[64]; };
+static uint64_t dr_slot;
+static inline __attribute__((always_inline, unused)) struct dr_own *dr_own(void) { return *(struct dr_own *__seg_gs *)(0x1480 + dr_slot * 8); }
+static void dr_own_new(void) {
+  struct dr_own *p = _aligned_malloc(sizeof *p, 64);
+  if (!p) { fprintf(stderr, "Out of memory\\n"); exit(1); }
+  memset(p, 0, sizeof *p); ${owns.filter(o => o.first).map(o => `p->${o.c} = ${o.first};`).join(' ')}
+  TlsSetValue(dr_slot, p);
+}
+static void dr_own_free(void) { _aligned_free(TlsGetValue(dr_slot)); }
+static void dr_own_start(void) { dr_slot = TlsAlloc(); if (dr_slot > 63) { fprintf(stderr, "Too many thread slots in use\\n"); exit(1); } dr_own_new(); }
+${owns.map(o => `#define ${o.c} (dr_own()->${o.c})`).join('\n')}
+#else
+static inline void dr_own_new(void) {}
+static inline void dr_own_free(void) {}
+static inline void dr_own_start(void) {}
+#endif`;
 const RUNTIME = `#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdbool.h>
@@ -1301,6 +1326,9 @@ const RUNTIME = `#define _GNU_SOURCE
 #undef min
 #undef max
 #define read _read
+#ifdef __x86_64__
+#define DR_OWN_BLOCK
+#endif
 #define DR_BIG 64
 #define DR_FLUSH fflush(stdout)
 #elif defined(__wasm__)
@@ -1365,7 +1393,8 @@ static void dr_parallel(int n, void (*f)(int32_t)) { for (int i = 0; i < (n < 1 
 #else
 #include <pthread.h>
 typedef struct { void (*f)(int32_t); int32_t i; } dr_job;
-static void *dr_go(void *p) { dr_job *j = p; j->f(j->i); return 0; }
+static void dr_own_new(void); static void dr_own_free(void);
+static void *dr_go(void *p) { dr_job *j = p; dr_own_new(); j->f(j->i); dr_own_free(); return 0; }
 static void dr_parallel(int n, void (*f)(int32_t)) {
   if (n < 1) n = 1; if (n > 1024) n = 1024;
   pthread_t t[n]; dr_job j[n]; bool ok[n]; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64 << 20);
