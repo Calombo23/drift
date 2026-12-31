@@ -13,7 +13,13 @@ Got stuck or found a bug? [Tell us here](https://github.com/Calombo23/drift/issu
 
 Drift 2 turns `.drift` files into native programs. It keeps the left-to-right arrows of the first Drift, but it is a new, compiled language: old Drift programs won't run in it.
 
-## Start
+## Just want to play against it?
+
+Download it for [Windows](https://github.com/Calombo23/drift/releases/latest/download/drift-windows.zip) or [Linux](https://github.com/Calombo23/drift/releases/latest/download/drift-linux.zip) and unzip it. It has no board of its own, so add the file called `drift` to a free chess app such as En Croissant or Cute Chess. Nothing else to install. PC from before about 2013? Use `drift-older-pc`.
+
+GitHub builds these files in the open, with `.github/workflows/engine.yml`.
+
+## Write your own
 
 [Download the latest release](https://github.com/Calombo23/drift/releases/latest) (**Source code (zip)**) and unzip it. You need Node.js and gcc or clang.
 
