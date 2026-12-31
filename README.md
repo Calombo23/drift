@@ -1,6 +1,7 @@
 # Drift 2: a language for chess engines
 
 [![Tests](https://github.com/Calombo23/drift/actions/workflows/test.yml/badge.svg)](https://github.com/Calombo23/drift/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/Calombo23/drift?label=Release&color=blue)](https://github.com/Calombo23/drift/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(Intel)-lightgrey)](#which-computers)
 
@@ -14,7 +15,7 @@ Drift 2 turns `.drift` files into native programs. It keeps the left-to-right ar
 
 ## Start
 
-[Download Drift](https://github.com/Calombo23/drift/archive/refs/heads/main.zip) and unzip it. You need Node.js and gcc or clang.
+[Download the latest release](https://github.com/Calombo23/drift/releases/latest) (**Source code (zip)**) and unzip it. You need Node.js and gcc or clang.
 
 ```
 node driftc.js test                                       check that everything works (about a minute)
