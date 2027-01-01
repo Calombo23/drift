@@ -14,7 +14,7 @@ jobs:
           powershell -c "(Get-CimInstance Win32_Processor).Name" | sed 's/^/KIT /'
           node driftc.js build engine.drift -o plain --arch x86-64-v3
           # the same, with every piece of the table touched before the search starts
-          node -e "const fs=require('fs');let s=fs.readFileSync('driftc.js','utf8');s=s.replace('init.push(\`dr_huge(','init.push(\`memset(\${c}, 1, sizeof(\${c}_first)); memset(\${c}, 0, sizeof(\${c}_first));\`);init.push(\`dr_huge(');fs.writeFileSync('d2.js',s)"; cmp driftc.js d2.js | sed 's/^/KIT differs /'
+          node -e "const fs=require('fs');let s=fs.readFileSync('driftc.js','utf8');s=s.replace('init.push(\`dr_huge(','init.push(\`memset(\${c}, 1, sizeof(\${c}_first)); memset(\${c}, 0, sizeof(\${c}_first));\`);init.push(\`dr_huge(');fs.writeFileSync('d2.js',s)"
           node d2.js build engine.drift -o touched --arch x86-64-v3
           cat > t.js <<'X'
           const {spawn,spawnSync}=require('child_process');
