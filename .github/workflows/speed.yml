@@ -1,0 +1,22 @@
+name: Windows speed
+on: { push: { branches: [windows-speed] } }
+permissions: { contents: read }
+env: { GH_TOKEN: '${{ github.token }}' }
+jobs:
+  kits:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          gh release view -R skeeto/w64devkit --json tagName,assets -q '.tagName, (.assets[]|.name+" "+(.size|tostring)+" "+(.digest//""))' | sed 's/^/KIT /'
+          gh release download -R skeeto/w64devkit -p '*x64*.exe' -O dk.exe; sha256sum dk.exe | sed 's/^/KIT /'; 7z x -y dk.exe -odk > /dev/null; find dk -maxdepth 2 | sed 's/^/KIT /'; find dk -iname '*copying*' -o -iname '*licen*' | head -20 | sed 's/^/KIT /'
+          git clone -q --depth 1 https://github.com/quickjs-ng/quickjs ../qjs
+          sh release/gcc.sh dk/w64devkit pack/gcc | sed 's/^/KIT /'
+          node release/kit.js ../qjs pack/drift.exe --cc "$(cygpath -m $PWD/dk/w64devkit/bin/gcc.exe)" 2>&1 | head -30 | sed 's/^/KIT /'
+          cp *.drift net.bin pack/; ls -l pack | sed 's/^/KIT /'; (cd pack; find gcc -size +500k -printf 'KIT %s %p\n' | sort -k2 -rn | head -14)
+          7z a -tzip -mx9 pack.zip pack > /dev/null; ls -l pack.zip | sed 's/^/KIT /'
+      - run: node tests/kit.js pack 2>&1 | sed 's/^/KIT /'

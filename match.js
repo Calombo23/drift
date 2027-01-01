@@ -12,7 +12,7 @@ class Game {
     const [b, t, c, e, h] = fen.split(' ');
     this.at = Array(64).fill(''); this.fen = fen; this.moves = []; this.turn = t === 'w'; this.castle = c; this.ep = e === '-' ? -1 : 'abcdefgh'.indexOf(e[0]) + 8 * (e[1] - 1); this.half = +h || 0;
     b.split('/').forEach((row, i) => { let s = 56 - 8 * i; for (const x of row) if (x > '0' && x < '9') s += +x; else this.at[s++] = x; });
-    this.seen = new Map(); this.see();
+    this.known = null; this.seen = new Map(); this.see();
   }
   key() { const e = this.ep >= 0 && this.legal().some(m => m.ep) ? this.ep : ''; return this.at.map(x => x || '.').join('') + this.turn + this.castle + e; }
   see() { const k = this.key(), n = (this.seen.get(k) || 0) + 1; this.seen.set(k, n); this.times = n; }
@@ -30,7 +30,8 @@ class Game {
   }
   king(side) { return this.at.indexOf(side ? 'K' : 'k'); }
   check() { return this.attacked(this.king(this.turn), !this.turn); }
-  legal() {
+  legal() { return this.known ??= this.find(); } // the same until a move is played
+  find() {
     const { at, turn } = this, out = [], add = (from, to, more) => {
       const saved = [at[from], at[to]], v = more?.ep ? to + (turn ? -8 : 8) : -1, cap = v >= 0 ? at[v] : '';
       at[to] = at[from]; at[from] = ''; if (v >= 0) at[v] = '';
@@ -61,6 +62,7 @@ class Game {
   }
   play(m) {
     const { at } = this, p = at[m.from];
+    this.known = null;
     this.half = p.toLowerCase() === 'p' || at[m.to] ? 0 : this.half + 1;
     at[m.to] = m.pr ? (this.turn ? m.pr.toUpperCase() : m.pr) : p; at[m.from] = '';
     if (m.ep) at[m.to + (this.turn ? -8 : 8)] = '';
@@ -79,19 +81,20 @@ class Game {
 }
 
 // ------------------------------------------------------------ talking to engines
+class EngineError extends Error {} // the engine's fault, not ours
 class Engine {
   constructor(exe, env = {}) {
-    const [file, ...args] = exe.split(' ');
-    this.p = spawn(file, args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const [file, ...args] = fs.existsSync(exe) || fs.existsSync(exe + '.exe') ? [exe] : exe.split(' '); // a path may have spaces
+    this.p = spawn(file, args, { env: { ...process.env, ...env }, extra: env, stdio: ['pipe', 'pipe', 'ignore'] });
     this.name = exe; this.buf = ''; this.wait = null;
     this.p.stdin.on('error', () => {}); this.p.on('error', e => this.dead(e.message)); this.p.on('exit', c => this.dead(`stopped (code ${c})`));
     this.p.stdout.on('data', d => { this.buf += d; let i; while ((i = this.buf.indexOf('\n')) >= 0) { const l = this.buf.slice(0, i).trim(); this.buf = this.buf.slice(i + 1); this.wait?.(l); } });
   }
-  dead(why) { this.gone = why; this.fail?.(new Error(`${this.name} ${why}`)); }
+  dead(why) { this.gone = why; this.fail?.(new EngineError(`${this.name} ${why}`)); }
   until(send, done) {
     return new Promise((ok, no) => {
-      if (this.gone) return no(new Error(`${this.name} ${this.gone}`));
-      const t = setTimeout(() => no(new Error(`${this.name} didn't answer "${send}"`)), 60000), end = () => { clearTimeout(t); this.wait = this.fail = null; };
+      if (this.gone) return no(new EngineError(`${this.name} ${this.gone}`));
+      const t = setTimeout(() => no(new EngineError(`${this.name} didn't answer "${send}"`)), 60000), end = () => { clearTimeout(t); this.wait = this.fail = null; };
       this.wait = l => { const r = done(l); if (r !== undefined) { end(); ok(r); } }; this.fail = e => { end(); no(e); };
       this.p.stdin.write(send + '\n');
     });
@@ -129,7 +132,7 @@ async function playGame(moves, w, b, limit) { // returns White's score
     const r = g.result(); if (r !== null) return r;
     if (g.moves.length > 400) return 0.5;
     const e = g.turn ? w : b, a = await e.think(g, limit), m = g.legal().find(x => name(x.from) + name(x.to) + (x.pr || '') === a.move);
-    if (!m) throw new Error(`${e.name} played an illegal move: ${a.move} after ${g.moves.join(' ')}`);
+    if (!m) throw new EngineError(`${e.name} played an illegal move: ${a.move} after ${g.moves.join(' ')}`);
     // Both agree for several moves in a row that it is won, or level late on: stop there
     const s = g.turn ? a.score : -a.score;
     sure = s >= 700 ? Math.max(sure, 0) + 1 : s <= -700 ? Math.min(sure, 0) - 1 : 0;
