@@ -251,6 +251,12 @@ think_deepen[WHITE, PVS](b, 60, 300, 500, 2) -> score
 
 This searches depth 1, 2, 3 and so on up to 60. It starts no new depth after 300 ms, always stops at 500 ms, and uses 2 threads. The result comes from the last finished depth. Afterwards read `think_move` and `think_total` (positions, all threads). `think_stop` is `yes` once the search has been told to stop: long-running `leaf` code should look at it. `think_recall(b)` gives the remembered move for a position, and `think_forget()` empties the memory.
 
+**Memory size.** `memory` sets how big it starts. `think_memory(512)` changes it to 512 MB while the program runs, empties it, and returns how many MB it really has: if the computer hasn't got that much, the old one stays. In a browser the size is fixed.
+
+**Several best moves.** Set `think_lines` to 3 before `think_deepen` and it finds the three best moves. `report` then runs once for each, best first, with `think_line` saying which one it is.
+
+**Letting people choose.** `uci_options(4096, 50, yes)` before the `uci_go` loop shows these settings in chess apps: memory up to 4096 MB, up to 50 best moves, and thinking on the other player's time. The start of `uci.drift` shows how to use them, and `engine.drift` does.
+
 `tictactoe.drift` is the smallest full example, `minimax.drift` compares the methods on chess, and `engine.drift` uses every part.
 
 ## Is it better, or just lucky?

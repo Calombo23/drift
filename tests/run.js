@@ -85,6 +85,21 @@ require('../web/lesson.js').forEach((s, i) => {
 });
 check('finds mate in one', uci(['position fen 6k1/5ppp/8/8/8/8/8/R3K3 w Q - 0 1', 'go depth 4', 'isready']), /bestmove a1a8/);
 check('no move when mated', uci(['position fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1', 'go depth 3']), /bestmove/);
+// Settings people can change in their chess app
+const lines = (out, d) => out.split(/\r?\n/).filter(x => x.startsWith(`info depth ${d} `));
+const offers = uci(['uci', 'isready']);
+for (const o of ['Hash type spin default 64', 'MultiPV type spin', 'Ponder type check', 'Threads type spin', 'Clear Hash type button']) check(`offers ${o.split(' type')[0]}`, offers, new RegExp(`option name ${o}`));
+const four = lines(uci(['setoption name MultiPV value 4', 'position startpos', 'go depth 3', 'isready']), 3);
+check('shows four best moves', `${four.length} ${new Set(four.map(x => x.match(/ pv (\S+)/)?.[1])).size} ${four.map(x => x.match(/multipv (\d)/)?.[1]).join('')}`, /^4 4 1234$/);
+check('best moves are in order', String(four.map(x => +x.match(/cp (-?\d+)/)[1]).every((x, i, a) => !i || a[i - 1] >= x)), /true/);
+check('fewer moves than lines', lines(uci(['setoption name MultiPV value 50', 'position fen 7k/8/8/8/8/8/r7/7K w - - 0 1', 'go depth 3', 'isready']), 3).length + '', /^1$/);
+for (const mb of [1, 200, 64]) check(`plays with ${mb} MB`, uci([`setoption name Hash value ${mb}`, 'ucinewgame', 'position startpos', 'go depth 9', 'isready']), /bestmove [a-h]\d[a-h]\d ponder [a-h]\d/);
+check('changes size many times', uci([1, 50, 3, 120, 64, 2].flatMap(mb => [`setoption name Hash value ${mb}`, 'position startpos moves e2e4', 'go depth 7', 'isready'])).match(/bestmove/g)?.length + '', /^6$/);
+check('more memory than any computer has', uci(['setoption name Hash value 99999999', 'go depth 5', 'isready']).slice(-60), /bestmove/);
+check('infinite ends when asked', uci(['position startpos', 'go infinite', 'stop', 'isready']), /bestmove [a-h]/);
+check('pondering ends when asked', uci(['position startpos', 'go ponder wtime 1000 btime 1000', 'stop', 'isready']), /bestmove [a-h]/);
+check('ponderhit starts the clock', uci(['position startpos', 'go ponder wtime 2000 btime 2000', 'ponderhit', 'isready']), /bestmove [a-h]/);
+check('a new position during an endless search', uci(['go infinite', 'position startpos moves e2e4', 'go depth 4', 'isready']).match(/bestmove/g)?.length + '', /^2$/);
 const g = new Game(); check('referee start position', String(g.legal().length), '20');
 const st = new Stats(); for (let i = 0; i < 200; i++) st.add(i % 2 ? [1, 0.5] : [0.5, 0.5]); check('better engine is recognised', String(st.llr > 2.94), 'true');
 

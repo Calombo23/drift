@@ -518,6 +518,10 @@ own var ${id}_move: int
 own var ${id}_nodes: u64
 own var ${id}_cuts: u64
 own var ${id}_thread: int
+var ${id}_lines: int = 1                # how many different best moves to look for
+own var ${id}_line: int = 1             # the one being searched or reported, 1 is the best
+own var ${id}__taken: int[256]
+own var ${id}__scores: int[256]
 own var ${id}__tick: u32
 shared var ${id}_stop: bool
 shared var ${id}_total: u64
@@ -532,13 +536,20 @@ ${hooks}
 ${on('memory', `shared var ${id}__tt: ${id}__Entry[TT_SIZE]
 fn ${id}__key(${b}: ${S}): u64
 end
-fn ${id}__slot(b: ${S}): int = int(mulhi(${id}__key(b), TT_SIZE))
+var ${id}__slots: u64 = TT_SIZE
+fn ${id}__slot(b: ${S}): int = int(mulhi(${id}__key(b), ${id}__slots))
+# Gives the memory this many megabytes. Says how many it really has now: in a browser the size is fixed
+fn ${id}_memory(mb: int): int
+  u64(clamp(mb, 1, 16384)) << 16 -> want
+  if want != ${id}__slots then __resize(${id}__tt, ${id}__slots, want) -> ${id}__slots
+  return int(${id}__slots >> 16)
+end
 fn ${id}_recall(b: ${S}): int
   ${id}__slot(b) -> at
   return if ${id}__tt[at].key == ${id}__key(b) and ${id}__tt[at].bound != 0 then int(${id}__tt[at].move) else 0
 end
 fn ${id}_forget()
-  each i in 0 upto TT_SIZE
+  each i in 0 upto int(${id}__slots)
     0 -> ${id}__tt[i].bound
     0 -> ${id}__tt[i].key
   end
@@ -586,43 +597,84 @@ fn ${id}__worker[us: 0 to 1, how: int](thread: int)
   0 -> ${id}_move
   0 -> ${id}__tick
   ${on('begin', `${id}__begin(thread)`)}
-  0 -> last_score
+  0 -> ${id}__scores
+  1 -> ${id}_line
   each depth in 1 + (thread & 1) to ${id}__depth
-    -${BIG} -> low
-    ${BIG} -> high
-    25 -> gap
-    if how == PVS and depth >= 5       # expect a score close to the last one, and look again if that was wrong
-      last_score - gap -> low
-      last_score + gap -> high
-    end
-    0 -> v
-    while yes
-      ${id}__walk[us, how, 1](${id}__job, low, high, depth, 0, yes) -> v
+    0 -> found
+    each k in 0 upto clamp(${id}_lines, 1, 256)
+      k + 1 -> ${id}_line
+      if k > 0 then 0 -> ${id}_move
+      ${id}__look[us, how](depth, ${id}__scores[k]) -> v
       if ${id}_stop then stop
-      if v <= low and low > -${BIG}
-        (if gap > 400 then -${BIG} else v - gap) -> low
-      else if v >= high and high < ${BIG}
-        (if gap > 400 then ${BIG} else v + gap) -> high
-      else
-        stop
-      end
-      gap * 3 -> gap
+      if k > 0 and ${id}_move == 0 then stop      # no moves left
+      v -> ${id}__scores[k]
+      ${id}_move -> ${id}__taken[k]
+      1 ->+ found
     end
-    v -> last_score
-    if ${id}_stop then stop
+    1 -> ${id}_line
+    if found == 0 then stop
+    each i in 1 upto found             # best first
+      i -> at
+      while at > 0
+        if ${id}__scores[at - 1] >= ${id}__scores[at] then stop
+        ${id}__scores[at] -> score
+        ${id}__taken[at] -> m
+        ${id}__scores[at - 1] -> ${id}__scores[at]
+        ${id}__taken[at - 1] -> ${id}__taken[at]
+        score -> ${id}__scores[at - 1]
+        m -> ${id}__taken[at - 1]
+        1 ->- at
+      end
+    end
+    ${id}__taken[0] -> ${id}_move
     if thread == 0
-      v -> ${id}__score
+      ${id}__scores[0] -> ${id}__score
       ${id}_move -> ${id}__answer
       clock_ms() - ${id}__start -> ms
-      ${on('report', `${id}__report(${id}__job, depth, v, ${id}_move, ${id}_nodes, ms)`)}
+      ${on('report', `if not ${id}_stop
+        each k in 0 upto found
+          k + 1 -> ${id}_line
+          ${id}__report(${id}__job, depth, ${id}__scores[k], ${id}__taken[k], ${id}_nodes, ms)
+        end
+        1 -> ${id}_line
+      end`)}
       if ms > ${id}__soft then stop
     end
+    if ${id}_stop then stop
   end
   if thread == 0
     if ${id}__answer == 0 then ${id}_move -> ${id}__answer
     yes -> ${id}_stop
   end
   ${id}_nodes ->+ ${id}_total
+end
+fn ${id}__look[us: 0 to 1, how: int](depth: int, last_score: int): int
+  -${BIG} -> low
+  ${BIG} -> high
+  25 -> gap
+  if how == PVS and depth >= 5       # expect a score close to the last one, and look again if that was wrong
+    last_score - gap -> low
+    last_score + gap -> high
+  end
+  while yes
+    ${id}__walk[us, how, 1](${id}__job, low, high, depth, 0, yes) -> v
+    if ${id}_stop then return v
+    if v <= low and low > -${BIG}
+      (if gap > 400 then -${BIG} else v - gap) -> low
+    else if v >= high and high < ${BIG}
+      (if gap > 400 then ${BIG} else v + gap) -> high
+    else
+      return v
+    end
+    gap * 3 -> gap
+  end
+  return 0
+end
+fn ${id}__is_taken(m: int): bool
+  each i in 0 upto ${id}_line - 1
+    if ${id}__taken[i] == m then return yes
+  end
+  return no
 end
 fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, full: int, ply: int, may_pass: bool): int
   1 ->+ ${id}_nodes
@@ -695,8 +747,15 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
     end` : ''}
     int(l.m[i]) -> m
     0 -> r
+    no -> again                        # looking for the second best move or a later one
+    if pv == 1 and how != MINIMAX
+      if ply == 0 and ${id}_line > 1
+        if ${id}__is_taken(m) then skip
+        yes -> again
+      end
+    end
     if how != MINIMAX
-      ${on('drop', `if i > 0
+      ${on('drop', `if i > 0 and not again
         if ${ask('drop', 'm', 'i', 'best', 'depth', 'ply', 'a', 'beta', ...knownArgs)}
           1 ->+ ${id}_cuts
           skip
@@ -740,7 +799,7 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
       end
     end
   end
-  ${on('memory', `if how != MINIMAX
+  ${on('memory', `if how != MINIMAX and not (pv == 1 and ply == 0 and ${id}_line > 1)
     best -> v
     if v > WIN then ply ->+ v
     if v < -WIN then ply ->- v
@@ -919,6 +978,8 @@ function compile(decls, opt = {}) {
     mulhi: [2, ([a, b], l) => ({ t: 'u64', c: opt.web ? `dr_mulhi(${scalar(a, l).c}, ${scalar(b, l).c})` : `((uint64_t)(((unsigned __int128)${scalar(a, l).c} * ${scalar(b, l).c}) >> 64))` })],
     prefetch: [1, ([a], l) => a.lv ? { t: 'void', c: `__builtin_prefetch(&${a.c})` } : fail('prefetch needs a stored value', l)],
     __highest: [3, ([s, i, n], l) => ({ t: 'i32', c: `dr_highest(${s.c}, ${scalar(i, l).c}, ${scalar(n, l).c})` })],
+    // The old and new number of places; gives the number there really is now
+    __resize: [3, ([a, was, now], l) => ({ t: 'u64', c: opt.web ? scalar(was, l).c : `dr_resize((void **)&${a.c}, ${a.c}_first, sizeof *${a.c}, ${scalar(was, l).c}, ${scalar(now, l).c})` })],
     min: [2, two('MIN')], max: [2, two('MAX')],
     clamp: [3, (a, l) => lift(a, l, ([x, lo, hi]) => {
       x = scalar(x, l); lo = scalar(lo, l); hi = scalar(hi, l);
@@ -1014,7 +1075,7 @@ function compile(decls, opt = {}) {
           const i = scalar(ex(x, env), line, 'as a position'), size = r.t.dims[j], by = r.t.by?.[j];
           if (by && enums.has(i.t) && i.t !== by) fail(`This is looked up by ${by}, but got ${i.t}`, line);
           if (i.k !== undefined && (i.k < 0n || i.k >= BigInt(size))) fail(`Position ${i.k} is outside 0 to ${size - 1}`, line);
-          return `[${opt.check && i.k === undefined ? `dr_at(${i.c}, ${size}, "${line.file}", ${line.n})` : i.c}]`;
+          return `[${opt.check && i.k === undefined ? `dr_at(${i.c}, ${/__tt$/.test(r.c) ? `g_${r.c.slice(2, -2)}slots` : size}, "${line.file}", ${line.n})` : i.c}]`;
         });
         const dims = r.t.dims.slice(n.at.length);
         return { ...r, t: dims.length ? { of: r.t.of, dims, by: r.t.by?.slice(n.at.length) } : r.t.of, c: r.c + at.join('') };
@@ -1269,6 +1330,9 @@ function compile(decls, opt = {}) {
       const decl = `_Alignas(${big && !own ? 'DR_BIG' : isArr(t) || isStruct(t) ? 64 : 8}) ${cdecl(t, c)}`;
       if (own) owns.push({ c, decl, first });
       const full = `static ${own ? '_Thread_local ' : ''}${decl}${first && ` = ${first}`};`;
+      if (/__tt$/.test(d.id) && !opt.web) { // a search's memory: it can change size while running
+        heads.push(`static _Alignas(DR_BIG) ${cdecl(t, `${c}_first`)}; static ${cdecl(t.of, `*${c}`)} = ${c}_first;`); init.push(`dr_huge(${c}, sizeof(${c}_first));`); continue;
+      }
       heads.push(own && !opt.web ? `#ifndef DR_OWN_BLOCK\n${full}\n#endif` : full);
       if (big && d.kind !== 'own') init.push(`dr_huge(${c}, sizeof(${c}));`);
     }
@@ -1411,6 +1475,27 @@ static __attribute__((unused)) void dr_huge(void *p, size_t n) {
 #ifdef MADV_HUGEPAGE
   madvise(p, n, MADV_HUGEPAGE);
 #endif
+}
+/* Swaps a search's memory for an empty one of another size. Keeps the old one if the computer hasn't got that much */
+static __attribute__((unused)) uint64_t dr_resize(void **p, void *first, size_t each, uint64_t was, uint64_t now) {
+  size_t n = now * each;
+#ifdef _WIN32
+  void *q = VirtualAlloc(0, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (!q) return was;
+  if (*p != first) VirtualFree(*p, 0, MEM_RELEASE);
+  *p = q;
+#elif !defined(__wasm__)
+  /* Ask for 2 MB too much, then give back what lies outside an address that is a multiple of 2 MB */
+  const size_t big = 2 << 20; n = (n + big - 1) & -big;
+  char *q = mmap(0, n + big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (q == MAP_FAILED) return was;
+  char *a = (char *)(((uintptr_t)q + big - 1) & -(uintptr_t)big);
+  if (a > q) munmap(q, a - q);
+  munmap(a + n, q + big - a);
+  if (*p != first) munmap(*p, (was * each + big - 1) & -big);
+  *p = a; dr_huge(a, n);
+#endif
+  return now;
 }
 /* Where the highest of s[i] to s[n - 1] is, the first one if several are equal. s is 64-byte aligned, in blocks of 16 */
 #ifdef __SSE4_1__

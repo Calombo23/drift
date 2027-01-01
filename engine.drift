@@ -26,7 +26,9 @@ fn main()
     bench()
     return
   end
+  uci_options(16384, 256, yes)
   while uci_go("Drift 2")
+    think_memory(uci_hash)
     if uci_new_game then forget()
     start(uci_depth, uci_soft, uci_hard)
     uci_answer(think_move)

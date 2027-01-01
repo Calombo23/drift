@@ -118,8 +118,9 @@ search think(b: Board)
   end
   report                                # after each finished depth
     if uci_quiet then return
+    think_line -> uci_line
     uci_info_start(depth, score, nodes, ms)
-    best_line(depth)
+    best_line(move, depth)
     say("")
   end
 end
@@ -130,32 +131,46 @@ fn forget()
   order_forget()
 end
 
-fn best_line(limit: int)
+# Is this remembered move possible here? Two positions can, very rarely, look the same to the memory
+fn is_legal(b: Board, m: int): bool
+  if m == 0 then return no
+  var l: Moves
+  legal_moves(b, l)
+  each j in 0 upto l.n
+    if l.m[j] == m then return yes
+  end
+  return no
+end
+
+# What the engine expects to happen after the first move
+fn best_line(first: int, limit: int)
   uci_board -> b
+  first -> m
   write(" pv")
   each i in 0 upto limit
-    think_recall(b) -> m
-    if m == 0 then return
-    var l: Moves
-    legal_moves(b, l)
-    no -> legal
-    each j in 0 upto l.n
-      if l.m[j] == m then yes -> legal
-    end
-    if not legal then return
+    if not is_legal(b, m) then return
     write(" ")
     write_move(m)
     play[b.turn](b, m)
+    think_recall(b) -> m
   end
 end
 
 # Thinks about uci_board. The best move is then in think_move.
 fn start(depth: int, soft: i64, hard: i64): int
+  uci_lines -> think_lines
   think_deepen[uci_board.turn, PVS](uci_board, depth, soft, hard, uci_threads) -> score
   if think_move == 0      # stopped before anything was finished: any legal move will do
     var l: Moves
     legal_moves(uci_board, l)
     if l.n > 0 then int(l.m[0]) -> think_move
+  end
+  0 -> uci_guess
+  if think_move != 0
+    uci_board -> b
+    play[b.turn](b, think_move)
+    think_recall(b) -> reply
+    if is_legal(b, reply) then reply -> uci_guess
   end
   return score
 end

@@ -13,6 +13,13 @@
 #   draw    return uci_drawn(b, ply)                repeated positions and the 50-move rule
 #   halt    return uci_stop(think_nodes)            the app said stop
 #   report  uci_info(depth, score, nodes, ms)       shows what the engine is thinking
+#
+# To let people change more settings in their chess app, say so before the loop, for example
+#   uci_options(4096, 50, yes)        memory up to 4096 MB, up to 50 best moves, thinking on your time
+# and then use them before each search:
+#   think_memory(uci_hash)            how much memory to use
+#   uci_lines -> think_lines          how many best moves to show. In report: think_line -> uci_line
+#   uci_guess                         after the search: the reply you expect, sent along with your move
 use "chess.drift"
 
 const UCI_MATE = 31000                  # a forced win scores UCI_MATE minus the moves it takes
@@ -24,15 +31,42 @@ var uci_soft: i64                       # start no new depth after this many mil
 var uci_hard: i64                       # stop at this many milliseconds
 var uci_nodes: u64                      # look at no more positions than this. 0 means no limit
 var uci_threads: int = 1
+var uci_hash: int = 64                  # megabytes for the search's memory
+var uci_lines: int = 1                  # how many different best moves to show
+var uci_line: int = 1                   # which of them uci_info is about, 1 is the best
+var uci_guess: int                      # the reply you expect: set it before uci_answer. 0 means none
 var uci_new_game: bool                  # yes if a new game began: a good time to forget the old one
 
 var uci_quiet: bool                     # yes: don't listen or print, for speed tests
 var uci_quit: bool
+var uci_most_hash: int                  # what uci_options allowed
+var uci_most_lines: int
+var uci_may_ponder: bool
+var uci_waiting: bool                   # the app doesn't want an answer yet: "go infinite" or "go ponder"
+var uci_until: i64                      # when to stop, after a guess came true. 0 means the normal limits
+var uci_share: i64                      # the time for this move, kept while pondering
 var uci_held: text
 var uci_holding: bool
 var uci_game: u64[1024]                 # the positions of the game so far
 var uci_count: int
 own var uci_path: u64[1024]             # and those of the line being searched
+
+# Which settings your engine can use. Without this, apps only see the number of threads
+fn uci_options(most_hash: int, most_lines: int, ponder: bool)
+  most_hash -> uci_most_hash
+  most_lines -> uci_most_lines
+  ponder -> uci_may_ponder
+end
+
+fn uci_option(l: text)
+  number(word(l, 4)) -> n
+  when word(l, 2)
+    is "Threads" then int(clamp(n, 1, 256)) -> uci_threads
+    is "Hash" then int(clamp(n, 1, max(uci_most_hash, 1))) -> uci_hash
+    is "MultiPV" then int(clamp(n, 1, max(uci_most_lines, 1))) -> uci_lines
+    is "Clear" then yes -> uci_new_game
+  end
+end
 
 # Waits until the app wants a move. Says no when it is time to quit.
 fn uci_go(name: text): bool
@@ -46,11 +80,16 @@ fn uci_go(name: text): bool
         say("id name {name}")
         say("id author made with Drift")
         say("option name Threads type spin default 1 min 1 max 256")
+        if uci_most_hash > 0
+          say("option name Hash type spin default {uci_hash} min 1 max {uci_most_hash}")
+          say("option name Clear Hash type button")
+        end
+        if uci_most_lines > 1 then say("option name MultiPV type spin default 1 min 1 max {uci_most_lines}")
+        if uci_may_ponder then say("option name Ponder type check default false")
         say("uciok")
       is "isready" then say("readyok")
       is "ucinewgame" then yes -> uci_new_game
-      is "setoption"
-        if word(l, 2) == "Threads" then int(clamp(number(word(l, 4)), 1, 256)) -> uci_threads
+      is "setoption" then uci_option(l)
       is "position" then uci_position(l)
       is "go"
         uci_limits(l)
@@ -63,6 +102,19 @@ end
 
 # Sends the move. If the search found none, any legal move will do.
 fn uci_answer(m: int)
+  # The app may still want to wait, even if the search has nothing left to do
+  while uci_waiting and not uci_holding and not uci_quit and input_open()
+    read_line() -> l
+    when word(l, 0)
+      is "stop", "ponderhit" then no -> uci_waiting
+      is "isready" then say("readyok")
+      is "quit" then yes -> uci_quit
+      is "position", "go", "ucinewgame", "setoption"
+        l -> uci_held
+        yes -> uci_holding
+    end
+  end
+  no -> uci_waiting
   m -> best
   if best == 0
     var l: Moves
@@ -74,8 +126,13 @@ fn uci_answer(m: int)
     say("0000")
   else
     write_move(best)
+    if uci_guess != 0 and best == m
+      write(" ponder ")
+      write_move(uci_guess)
+    end
     say("")
   end
+  0 -> uci_guess
 end
 
 # Thinks about this position instead of one from an app
@@ -110,6 +167,9 @@ fn uci_limits(l: text)
   1000000000 -> uci_hard
   100 -> uci_depth
   0 -> uci_nodes
+  0 -> uci_until
+  no -> uci_waiting
+  no -> ponder
   0 -> left: i64
   0 -> inc: i64
   30 -> togo: i64
@@ -117,6 +177,8 @@ fn uci_limits(l: text)
   while char(word(l, i), 0) != 0
     word(l, i) -> w
     number(word(l, i + 1)) -> n
+    if w == "infinite" then yes -> uci_waiting
+    if w == "ponder" then yes -> ponder
     if w == "depth" then int(clamp(n, 1, 100)) -> uci_depth
     if w == "nodes" then n -> uci_nodes
     if w == "movetime"
@@ -133,12 +195,19 @@ fn uci_limits(l: text)
     share / 2 -> uci_soft
     max(min(share * 3, left / 3), 1) -> uci_hard
   end
+  if ponder                             # think about a guess. The clock only starts if it comes true
+    max(min(uci_soft * 2, uci_hard), 1) -> uci_share
+    1000000000 -> uci_soft
+    1000000000 -> uci_hard
+    yes -> uci_waiting
+  end
 end
 
 # ---------------------------------------------------------------- inside a search
 
 fn uci_stop(nodes: u64): bool
   if uci_nodes > 0 and nodes * uci_threads >= uci_nodes then return yes
+  if uci_until > 0 and clock_ms() >= uci_until then return yes
   if uci_quiet or uci_holding or not input_ready() then return no
   read_line() -> l
   word(l, 0) -> w
@@ -147,11 +216,21 @@ fn uci_stop(nodes: u64): bool
     yes -> uci_quit
     return yes
   end
-  if w != "stop" and w != "isready" and w != ""
+  if w == "ponderhit"                   # the guess came true: now it is our own time
+    if uci_waiting then clock_ms() + uci_share -> uci_until
+    no -> uci_waiting
+    return no
+  end
+  if w == "stop"
+    no -> uci_waiting
+    return yes
+  end
+  if w != "isready" and w != ""
     l -> uci_held         # keep other commands for after the search
     yes -> uci_holding
+    return uci_waiting    # a search without an end would never get to them
   end
-  return w == "stop"
+  return no
 end
 
 fn uci_moved(b: Board, ply: int)
@@ -174,7 +253,9 @@ fn uci_drawn(b: Board, ply: int): bool = b.fifty >= 100 or uci_repeated(b, ply)
 
 # The start of a progress line, for engines that want to add something to it
 fn uci_info_start(depth: int, score: int, nodes: u64, ms: i64)
-  write("info depth {depth} score ")
+  write("info depth {depth} ")
+  if uci_lines > 1 then write("multipv {uci_line} ")
+  write("score ")
   if score > UCI_MATE - 500
     write("mate {(UCI_MATE - score + 1) / 2}")
   else if score < 500 - UCI_MATE
