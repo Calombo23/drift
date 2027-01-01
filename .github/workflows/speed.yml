@@ -2,20 +2,48 @@ name: Windows speed
 on: { push: { branches: [windows-speed] } }
 permissions: { contents: read }
 jobs:
-  kits:
-    runs-on: windows-latest
-    timeout-minutes: 12
-    defaults: { run: { shell: bash } }
+  language:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, system: windows, exe: .exe }
+          - { os: ubuntu-latest, system: linux, exe: '' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run: { shell: bash }
+    env:
+      QUICKJS: 1be9d97be830a174ac53ff64fa3d819d264c62df # 0.19.0
+      DEVKIT: https://github.com/skeeto/w64devkit/releases/download/v2.12.1/w64devkit-x64-2.12.1.7z.exe
+      DEVKIT_SHA256: 4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: |
-          node -e "
-          const d=require('./driftc.js'),s=require('./speed.js');const fs=require('fs');
-          fs.writeFileSync('a.c',d.compileFile('small.drift',{speed:process.cwd()+'\\\\seen.txt'}));fs.writeFileSync('b.c',d.compileFile('small.drift',{}));"
-          for x in a b; do gcc -O2 -g1 -std=gnu11 -fwrapv -w -march=x86-64-v3 -static -Wl,--stack,67108864 -Wa,-muse-unaligned-vector-move $x.c -o $x.exe -lpthread; done; ls -l *.exe
-          t() { echo "KIT == $1: $2"; (printf "$2"; sleep 4; printf 'quit\n') | timeout 15 ./$1.exe 2>&1 | tail -3 | cut -c1-150 | sed 's/^/KIT /'; echo "KIT end ${PIPESTATUS[1]} $(wc -l < seen.txt 2>/dev/null)"; }
-          t b 'uci\n'; t a 'uci\n'; t a 'position startpos\ngo depth 5\n'; t b 'position startpos\ngo movetime 1500\n'; t a 'position startpos\ngo movetime 1500\n'; t a 'position startpos\ngo movetime 1500\nposition startpos moves e2e4\ngo movetime 1000\n'
-          timeout 60 node driftc.js speed small.drift 2>&1 | head -30 | sed 's/^/KIT /'; echo "KIT node ${PIPESTATUS[0]}"
-          timeout 60 node driftc.js speed engine.drift bench 2>&1 | head -30 | sed 's/^/KIT /'
+      - name: Fetch QuickJS
+        run: |
+          git init -q ../qjs && cd ../qjs && git fetch -q --depth 1 https://github.com/quickjs-ng/quickjs $QUICKJS && git checkout -q FETCH_HEAD
+      - name: Make a small gcc
+        if: matrix.system == 'windows'
+        run: |
+          curl -sSfL -o ../devkit.exe "$DEVKIT" && echo "$DEVKIT_SHA256 *../devkit.exe" | sha256sum -c
+          7z x -y ../devkit.exe -o../devkit > /dev/null
+          sh release/gcc.sh ../devkit/w64devkit files/drift-language/gcc
+          mkdir -p files/drift-language/licences && cp ../devkit/w64devkit/COPYING.MinGW-w64-runtime.txt files/drift-language/licences/MinGW-w64.txt
+          echo "CC=$(cygpath -m "$PWD/../devkit/w64devkit/bin/gcc.exe")" >> "$GITHUB_ENV"
+      - name: Put it together
+        run: |
+          d=files/drift-language; mkdir -p $d/licences
+          node release/kit.js ../qjs $d/drift${{ matrix.exe }} --cc "${CC:-gcc -static}"
+          cp *.drift net.bin $d/; cp release/README-language.txt $d/README.txt
+          cp release/licences/* $d/licences/; cp LICENSE $d/licences/Drift.txt; cp ../qjs/LICENSE $d/licences/QuickJS.txt
+          if [ ${{ matrix.system }} = windows ]; then cp "release/Start here.cmd" $d/; else rm $d/licences/GPL-3.txt; fi
+          ls -l $d $d/licences; du -sm $d
+      - name: Test it as people get it
+        run: node tests/kit.js files/drift-language
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drift-language-${{ matrix.system }}
+          path: files
+          compression-level: 9
