@@ -21,13 +21,17 @@ GitHub builds these files in the open, with `.github/workflows/engine.yml`.
 
 ## Write your own
 
-[Download the latest release](https://github.com/Calombo23/drift/releases/latest) (**Source code (zip)**) and unzip it. You need Node.js and gcc or clang.
+**Windows:** download [Drift for Windows](https://github.com/Calombo23/drift/releases/latest/download/drift-language-windows.zip) (27 MB) and unzip it. There is nothing to install. Double-click **Start here** and type:
 
 ```
-node driftc.js test                                       check that everything works (about a minute)
-node driftc.js build engine.drift -o engine --pgo bench   build the engine, fastest
-./engine bench                                            measure its speed
+drift build engine.drift --pgo bench
 ```
+
+**Linux:** download [Drift for Linux](https://github.com/Calombo23/drift/releases/latest/download/drift-language-linux.zip) (2 MB) and unzip it. You need gcc, for example `sudo apt install gcc`. In the folder, run `chmod +x drift` once, then `./drift build engine.drift --pgo bench`.
+
+Either way you get a new file called `engine` a few seconds later. To start your own, copy `small.drift`, a complete small engine, and change it. Keep your files in the same folder.
+
+**Mac, or working on Drift itself:** clone this repository or download its code. You need Node.js and gcc or clang. Type `node driftc.js` wherever this page says `drift`, and `node driftc.js test` to check that everything works.
 
 Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En Croissant, to play against it.
 
@@ -37,7 +41,7 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 | `run FILE` | Makes it and runs it |
 | `match A B` | Plays two engines and says whether the difference is luck |
 | `tune FILE` | Improves every `tune` number by self-play |
-| `test` | Runs the test suite |
+| `test` | Runs the test suite (only with Node.js) |
 | `c FILE` | Prints the C code |
 
 | Option for `build` | What it does |
@@ -262,7 +266,7 @@ This searches depth 1, 2, 3 and so on up to 60. It starts no new depth after 300
 ## Is it better, or just lucky?
 
 ```
-node driftc.js match new.drift old.drift --threads 2 --games 2000
+drift match new.drift old.drift --threads 2 --games 2000
 ```
 
 `match` plays each random opening twice, once from each side, then reports the Elo difference and the range it probably lies in. It plays at least 200 games, then stops early once it is about 95% sure either that A is better or that A is not at least 5 Elo better. Any UCI engine works, not only Drift ones: give the program's name in place of a `.drift` file.
@@ -280,7 +284,7 @@ if static - (tune 85 in 30 to 180) * depth >= beta then return static
 A normal build treats it as plain 85. Without limits, `tune 85` may go from half to double. Then:
 
 ```
-node driftc.js tune engine.drift --minutes 60 --threads 2 --write
+drift tune engine.drift --minutes 60 --threads 2 --write
 ```
 
 Drift nudges all the numbers at random, plays the two versions against each other and leans towards the winner (a method called SPSA). At the end it plays the new numbers against the old ones, and `--write` changes your file only if the new ones look at least 90% likely to be better. Good tuning needs tens of thousands of games, so leave it running overnight. A `tune` number can't be used where a value must be known when compiling, such as a `const`.
@@ -312,7 +316,7 @@ It compares positions instead of trusting your move code, so it can't drift out 
 ### Training
 
 ```
-node driftc.js build selfplay.drift -o selfplay --pgo "1 40"
+drift build selfplay.drift -o selfplay --pgo "1 40"
 ./selfplay 1 30000 > games1.txt                 # number 1 is the seed: use a new one each time
 cc -O3 -march=native -ffast-math train.c -o train -lm -lpthread
 ./train net.bin 30 games1.txt
