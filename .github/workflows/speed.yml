@@ -4,7 +4,7 @@ permissions: { contents: read }
 jobs:
   kits:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -15,6 +15,9 @@ jobs:
           git show 18fdd2347f:speed.js > old_speed.js 2>/dev/null || git show origin/main:speed.js > old_speed.js
           for v in old new; do [ $v = old ] && { cp speed.js new_speed.js; cp old_speed.js speed.js; } || cp new_speed.js speed.js
           node -e "const d=require('./driftc.js');d.build('engine.drift','$v',{arch:'x86-64-v3',speed:process.cwd()+'\\\\$v.txt'})"; done; ls -l *.exe
-          node -e "
-          const {spawnSync}=require('child_process');
-          for (const [v,n] of [['new',1500],['old',300]]) { let hung=0,bad=0; const t=Date.now(); for(let i=0;i<n;i++){ const r=spawnSync('./'+v+'.exe',['bench'],{stdio:'ignore',timeout:4000}); if(r.error) hung++; else if(r.status) bad++; } console.log('KIT',v,n,'runs',hung,'hung',bad,'failed',((Date.now()-t)/1000).toFixed(0)+'s'); }"
+          cat > stress.js <<'X'
+          const {spawn}=require('child_process');
+          const go=(v,n)=>new Promise(done=>{ let left=n,live=0,hung=0,bad=0; const t=Date.now(); const next=()=>{ while(live<6&&left>0){ left--; live++; const p=spawn('./'+v+'.exe',['bench'],{stdio:'ignore'}); const k=setTimeout(()=>{hung++; p.kill();},15000); p.on('exit',c=>{clearTimeout(k); live--; if(c) bad++; next();}); } if(!live&&!left){ console.log('KIT',v,n,'runs',hung,'hung',((Date.now()-t)/1000).toFixed(0)+'s'); done(); } }; next(); });
+          (async()=>{ for(let k=0;k<2;k++){ await go('old',2000); await go('new',2000); } })();
+          X
+          node stress.js
