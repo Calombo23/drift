@@ -87,6 +87,13 @@ require('../web/lesson.js').forEach((s, i) => {
 });
 check('finds mate in one', uci(['position fen 6k1/5ppp/8/8/8/8/8/R3K3 w Q - 0 1', 'go depth 4', 'isready']), /bestmove a1a8/);
 check('no move when mated', uci(['position fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1', 'go depth 3']), /bestmove/);
+// Setting up comes before "readyok", so before any clock runs. Programs that only use uci_go never notice it
+const talks = (body, input) => { const e = make('use "uci.drift"\n'.replace('uci.drift', path.join(__dirname, '..', 'uci.drift').replace(/\\/g, '/')) + main(body)); return spawnSync(e, [], { input: input.join('\n') + '\n', encoding: 'utf8', timeout: 20000 }).stdout.split(/\r?\n/).filter(x => x && !/^(id|option)/.test(x)).join(' '); };
+const NEXT = '  uci_options(100, 1, no)\n  while yes\n    when uci_next("x")\n      is UCI_SETUP then say("setup {uci_hash} {uci_new_game}")\n      is UCI_THINK then say("think {uci_new_game}")\n      is UCI_QUIT then return\n    end\n  end';
+const GO = '  uci_options(100, 1, no)\n  while uci_go("x")\n    say("think {uci_hash} {uci_new_game}")\n  end\n  say("bye")';
+check('sets up when asked if it is ready', talks(NEXT, ['uci', 'isready', 'isready', 'go', 'go', 'setoption name Hash value 7', 'setoption name Threads value 2', 'isready', 'go', 'ucinewgame', 'isready', 'go', 'quit']), 'uciok setup 64 no readyok readyok think no think no setup 7 no readyok think no setup 7 yes readyok think no');
+check('sets up even if nobody asks', talks(NEXT, ['go', 'ucinewgame', 'setoption name Hash value 9', 'go', 'setoption name Clear Hash', 'position startpos moves e2e4', 'go']), 'setup 64 no think no setup 9 yes think no setup 9 yes think no');
+check('uci_go works as before', talks(GO, ['uci', 'isready', 'go', 'ucinewgame', 'isready', 'go', 'go', 'setoption name Hash value 7', 'go', 'ucinewgame', 'go', 'quit']), 'uciok readyok think 64 no readyok think 64 yes think 64 no think 7 no think 7 yes bye');
 // Settings people can change in their chess app
 const lines = (out, d) => out.split(/\r?\n/).filter(x => x.startsWith(`info depth ${d} `));
 const offers = uci(['uci', 'isready']);

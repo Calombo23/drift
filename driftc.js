@@ -557,7 +557,10 @@ fn ${id}__slot(b: ${S}): int = int(mulhi(${id}__key(b), ${id}__slots))
 # Gives the memory this many megabytes. Says how many it really has now: in a browser the size is fixed
 fn ${id}_memory(mb: int): int
   u64(clamp(mb, 1, 16384)) << 16 -> want
-  if want != ${id}__slots then __resize(${id}__tt, ${id}__slots, want) -> ${id}__slots
+  if want != ${id}__slots
+    __resize(${id}__tt, ${id}__slots, want) -> ${id}__slots
+    ${id}_forget()                     # touches all of it now, so the search doesn't have to wait for it
+  end
   return int(${id}__slots >> 16)
 end
 fn ${id}_recall(b: ${S}): int
@@ -565,10 +568,7 @@ fn ${id}_recall(b: ${S}): int
   return if ${id}__tt[at].key == ${id}__key(b) and ${id}__tt[at].bound != 0 then int(${id}__tt[at].move) else 0
 end
 fn ${id}_forget()
-  each i in 0 upto int(${id}__slots)
-    0 -> ${id}__tt[i].bound
-    0 -> ${id}__tt[i].key
-  end
+  __clear(${id}__tt, ${id}__slots)
 end`)}
 ${on('halt', `fn ${id}__halt(): bool
   return no
@@ -1050,6 +1050,7 @@ function compile(decls, opt = {}) {
     __highest: [3, ([s, i, n], l) => ({ t: 'i32', c: `dr_highest(${s.c}, ${scalar(i, l).c}, ${scalar(n, l).c})` })],
     // The old and new number of places; gives the number there really is now
     __resize: [3, ([a, was, now], l) => ({ t: 'u64', c: opt.web ? scalar(was, l).c : `dr_resize((void **)&${a.c}, ${a.c}_first, sizeof *${a.c}, ${scalar(was, l).c}, ${scalar(now, l).c})` })],
+    __clear: [2, ([a, n], l) => ({ t: 'void', c: opt.web ? `memset(${a.c}, 0, sizeof(${a.c}))` : `dr_clear(${a.c}, sizeof *${a.c} * ${scalar(n, l).c})` })],
     min: [2, two('MIN')], max: [2, two('MAX')],
     clamp: [3, (a, l) => lift(a, l, ([x, lo, hi]) => {
       x = scalar(x, l); lo = scalar(lo, l); hi = scalar(hi, l);
@@ -1557,6 +1558,30 @@ static __attribute__((unused)) void dr_huge(void *p, size_t n) {
   madvise(p, n, MADV_HUGEPAGE);
 #endif
 }
+/* Empties a big piece of memory, on up to 8 cores at once. The computer only really hands memory out when it is first
+   used, so this also gets that over with */
+#ifdef __wasm__
+static __attribute__((unused)) void dr_clear(void *p, size_t n) { memset(p, 0, n); }
+#else
+#include <pthread.h>
+typedef struct { char *p; size_t n; } dr_part;
+static void *dr_wipe(void *x) { dr_part *a = x; memset(a->p, 0, a->n); return 0; }
+static __attribute__((unused)) void dr_clear(void *p, size_t n) {
+  dr_part a[8]; pthread_t t[8]; bool on[8] = { 0 }; int k = 1;
+  if (n >= 32 << 20) {
+#ifdef _WIN32
+    SYSTEM_INFO s; GetSystemInfo(&s); k = s.dwNumberOfProcessors;
+#else
+    k = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    k = k < 1 ? 1 : k > 8 ? 8 : k;
+  }
+  size_t each = (n / k + 4095) & -(size_t)4096;
+  for (int i = 0; i < k; i++) { size_t from = i * each < n ? i * each : n; a[i] = (dr_part){ (char *)p + from, n - from < each || i == k - 1 ? n - from : each }; on[i] = i && !pthread_create(&t[i], 0, dr_wipe, &a[i]); }
+  for (int i = 0; i < k; i++) if (!on[i]) dr_wipe(&a[i]);
+  for (int i = 0; i < k; i++) if (on[i]) pthread_join(t[i], 0);
+}
+#endif
 /* Swaps a search's memory for an empty one of another size. Keeps the old one if the computer hasn't got that much */
 static __attribute__((unused)) uint64_t dr_resize(void **p, void *first, size_t each, uint64_t was, uint64_t now) {
   size_t n = now * each;

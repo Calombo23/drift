@@ -210,6 +210,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       if (n === 'exit') return callF('die', []);
       if (n === 'putchar') return callF('chr', args);
       if (n === 'memcpy') return { op: 'copy', a: args[0], b: args[1], n: Number(args[2].v), t: VOID };
+      if (n === 'memset') return { op: 'clear', a: args[0], n: Number(args[2].v), t: VOID }; // Drift only ever fills with zeros
       if (n === 'dr_parallel') return { op: 'par', n: cast(args[0], I32), f: args[1].f, t: VOID };
       return callF(n, args);
     }
@@ -337,6 +338,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
           if (a.op === 'var' && a.v.loc !== undefined) { gen(b); return LL.set(a.v.loc); }
           const o = addr(a); gen(b); return mem(a.t.k === 'p' ? 0x36 : storeOp(a.t), o, AL[a.t.size]);
         }
+        case 'clear': gen(e.a); k32(0); k32(e.n); return op(0xfc, 11, 0);
         case 'copy': return copy(() => flat(e.a), () => flat(e.b), e.n);
         case 'seq': for (const x of e.l) drop(x); return;
         case 'block': for (const s of e.l) code(s); if (e.val) gen(e.val); return;

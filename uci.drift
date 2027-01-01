@@ -17,10 +17,13 @@
 # To let people change more settings in their chess app, say so before the loop, for example
 #   uci_options(4096, 50, yes)        memory up to 4096 MB, up to 50 best moves, thinking on your time
 # and then use them before each search:
-#   think_memory(uci_hash)            how much memory to use
+#   think_memory(uci_hash)            how much memory to use. Preparing a lot of it takes time, so it is better done
+#                                     when uci_next says UCI_SETUP, before the clock runs: see engine.drift
 #   uci_lines -> think_lines          how many best moves to show. In report: think_line -> uci_line
 #   uci_guess                         after the search: the reply you expect, sent along with your move
 use "chess.drift"
+
+enum UciStep: UCI_QUIT, UCI_SETUP, UCI_THINK
 
 const UCI_MATE = 31000                  # a forced win scores UCI_MATE minus the moves it takes
 
@@ -39,6 +42,7 @@ var uci_new_game: bool                  # yes if a new game began: a good time t
 
 var uci_quiet: bool                     # yes: don't listen or print, for speed tests
 var uci_quit: bool
+var uci_changed: bool = yes             # the engine has something to prepare
 var uci_most_hash: int                  # what uci_options allowed
 var uci_most_lines: int
 var uci_may_ponder: bool
@@ -62,16 +66,21 @@ fn uci_option(l: text)
   number(word(l, 4)) -> n
   when word(l, 2)
     is "Threads" then int(clamp(n, 1, 256)) -> uci_threads
-    is "Hash" then int(clamp(n, 1, max(uci_most_hash, 1))) -> uci_hash
+    is "Hash"
+      int(clamp(n, 1, max(uci_most_hash, 1))) -> uci_hash
+      yes -> uci_changed
     is "MultiPV" then int(clamp(n, 1, max(uci_most_lines, 1))) -> uci_lines
-    is "Clear" then yes -> uci_new_game
+    is "Clear"
+      yes -> uci_new_game
+      yes -> uci_changed
   end
 end
 
-# Waits until the app wants a move. Says no when it is time to quit.
-fn uci_go(name: text): bool
+# What the app wants now. UCI_SETUP comes before the first game and after a change of settings or a new game: get your
+# memory ready then, because the clock isn't running yet. UCI_THINK wants a move, and UCI_QUIT ends the program
+fn uci_next(name: text): UciStep
   if uci_count == 0 then set_start(uci_board)
-  no -> uci_new_game
+  if not uci_changed then no -> uci_new_game
   while (input_open() or uci_holding) and not uci_quit
     (if uci_holding then uci_held else read_line()) -> l
     no -> uci_holding
@@ -87,15 +96,41 @@ fn uci_go(name: text): bool
         if uci_most_lines > 1 then say("option name MultiPV type spin default 1 min 1 max {uci_most_lines}")
         if uci_may_ponder then say("option name Ponder type check default false")
         say("uciok")
-      is "isready" then say("readyok")
-      is "ucinewgame" then yes -> uci_new_game
+      is "isready"
+        if uci_changed then return uci_first(l)
+        say("readyok")
+      is "ucinewgame"
+        yes -> uci_new_game
+        yes -> uci_changed
       is "setoption" then uci_option(l)
       is "position" then uci_position(l)
       is "go"
+        if uci_changed then return uci_first(l)
         uci_limits(l)
-        return yes
-      is "quit" then return no
+        return UCI_THINK
+      is "quit" then return UCI_QUIT
     end
+  end
+  return UCI_QUIT
+end
+
+# Something changed: let the engine get ready first, then do this command again
+fn uci_first(l: text): UciStep
+  no -> uci_changed
+  l -> uci_held
+  yes -> uci_holding
+  return UCI_SETUP
+end
+
+# Waits until the app wants a move. Says no when it is time to quit.
+fn uci_go(name: text): bool
+  no -> fresh
+  while yes
+    uci_next(name) -> step
+    if uci_new_game then yes -> fresh
+    if step == UCI_SETUP then skip
+    fresh -> uci_new_game
+    return step == UCI_THINK
   end
   return no
 end
