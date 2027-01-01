@@ -8,11 +8,11 @@ const sampler = file => `
 #define DR_SEEN 65536
 static uint64_t dr_seen[DR_SEEN]; static volatile int dr_looks;
 #ifdef _WIN32
-static HANDLE dr_main_thread;
+static HANDLE dr_main_thread, dr_looker; static volatile LONG dr_enough;
 static DWORD WINAPI dr_look(void *x) {
   HMODULE m = LoadLibraryA("winmm.dll"); if (m) { UINT (WINAPI *begin)(UINT) = (void *)GetProcAddress(m, "timeBeginPeriod"); if (begin) begin(1); }
   uint64_t base = (uint64_t)GetModuleHandleA(0);
-  while (dr_looks < DR_SEEN) {
+  while (dr_looks < DR_SEEN && !dr_enough) {
     Sleep(1);
     CONTEXT c; memset(&c, 0, sizeof c); c.ContextFlags = CONTEXT_CONTROL;
     if (SuspendThread(dr_main_thread) == (DWORD)-1) continue;
@@ -42,6 +42,10 @@ static void dr_look(int s, siginfo_t *i, void *u) {
 }
 #endif
 static void dr_looked(void) {
+#ifdef _WIN32
+  /* Stop looking first. If Windows closed that thread while it had us paused, nobody would wake us up again */
+  InterlockedExchange(&dr_enough, 1); WaitForSingleObject(dr_looker, INFINITE);
+#endif
   int n = dr_looks;
 #ifdef _WIN32
   FILE *f = _wfopen(L${JSON.stringify(file)}, L"a"); /* folder names can have accents */
@@ -54,7 +58,7 @@ __attribute__((constructor)) static void dr_speed(void) {
   atexit(dr_looked);
 #ifdef _WIN32
   DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &dr_main_thread, 0, 0, DUPLICATE_SAME_ACCESS);
-  CreateThread(0, 1 << 20, dr_look, 0, 0, 0);
+  dr_looker = CreateThread(0, 1 << 20, dr_look, 0, 0, 0);
 #else
   struct sigaction a; memset(&a, 0, sizeof a); a.sa_sigaction = dr_look; a.sa_flags = SA_SIGINFO | SA_RESTART; sigaction(SIGPROF, &a, 0);
   struct sigevent e; memset(&e, 0, sizeof e); e.sigev_notify = SIGEV_THREAD_ID; e.sigev_signo = SIGPROF;

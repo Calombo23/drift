@@ -49,7 +49,7 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 |---|---|
 | `--check` | Stops at any out-of-range position and names the line, and checks `follow` blocks. Slower; use while developing |
 | `--pgo "args"` | Builds, runs the program with `args` to see what is hot, then rebuilds |
-| `--cc clang` | Picks the C compiler. gcc is the default |
+| `--cc clang` | Picks the C compiler. gcc is the default. Programs are about equally fast with both |
 | `--arch x86-64-v3` | Builds for other computers. The default fits only processors like yours |
 
 ### Which computers?
