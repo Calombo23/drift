@@ -1,4 +1,4 @@
-# Builds ready-to-use engine files, so people who only want to play need no Node.js or gcc.
+# Builds the downloads: the engine, for people who only want to play, and the language, which needs no Node.js.
 # They appear at the bottom of the run's page in the Actions tab. Attach them to a release by hand.
 name: Engine files
 on:
@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['.github/workflows/engine.yml']
+    paths: ['.github/workflows/engine.yml', 'release/**', 'tests/kit.js', 'driftc.js', 'match.js']
 permissions:
   contents: read
 jobs:
@@ -45,3 +45,49 @@ jobs:
         with:
           name: drift-${{ matrix.system }}
           path: files
+
+  language:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, system: windows, exe: .exe }
+          - { os: ubuntu-latest, system: linux, exe: '' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run: { shell: bash }
+    env:
+      QUICKJS: 1be9d97be830a174ac53ff64fa3d819d264c62df # 0.19.0
+      DEVKIT: https://github.com/skeeto/w64devkit/releases/download/v2.12.1/w64devkit-x64-2.12.1.7z.exe
+      DEVKIT_SHA256: 4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Fetch QuickJS
+        run: |
+          git init -q ../qjs && cd ../qjs && git fetch -q --depth 1 https://github.com/quickjs-ng/quickjs $QUICKJS && git checkout -q FETCH_HEAD
+      - name: Make a small gcc
+        if: matrix.system == 'windows'
+        run: |
+          curl -sSfL -o ../devkit.exe "$DEVKIT" && echo "$DEVKIT_SHA256 *../devkit.exe" | sha256sum -c
+          7z x -y ../devkit.exe -o../devkit > /dev/null
+          sh release/gcc.sh ../devkit/w64devkit files/drift-language/gcc
+          mkdir -p files/drift-language/licences && cp ../devkit/w64devkit/COPYING.MinGW-w64-runtime.txt files/drift-language/licences/MinGW-w64.txt
+          echo "CC=$(cygpath -m "$PWD/../devkit/w64devkit/bin/gcc.exe")" >> "$GITHUB_ENV"
+      - name: Put it together
+        run: |
+          d=files/drift-language; mkdir -p $d/licences
+          node release/kit.js ../qjs $d/drift${{ matrix.exe }} --cc "${CC:-gcc -static}"
+          cp *.drift net.bin $d/; cp release/README-language.txt $d/README.txt
+          cp release/licences/* $d/licences/; cp LICENSE $d/licences/Drift.txt; cp ../qjs/LICENSE $d/licences/QuickJS.txt
+          if [ ${{ matrix.system }} = windows ]; then cp "release/Start here.cmd" $d/; else rm $d/licences/GPL-3.txt; fi
+          ls -l $d $d/licences; du -sm $d
+      - name: Test it as people get it
+        run: node tests/kit.js files/drift-language
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drift-language-${{ matrix.system }}
+          path: files
+          compression-level: 9

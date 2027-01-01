@@ -7,7 +7,7 @@ class Game {
     const [b, t, c, e, h] = fen.split(' ');
     this.at = Array(64).fill(''); this.fen = fen; this.moves = []; this.turn = t === 'w'; this.castle = c; this.ep = e === '-' ? -1 : 'abcdefgh'.indexOf(e[0]) + 8 * (e[1] - 1); this.half = +h || 0;
     b.split('/').forEach((row, i) => { let s = 56 - 8 * i; for (const x of row) if (x > '0' && x < '9') s += +x; else this.at[s++] = x; });
-    this.seen = new Map(); this.see();
+    this.known = null; this.seen = new Map(); this.see();
   }
   key() { const e = this.ep >= 0 && this.legal().some(m => m.ep) ? this.ep : ''; return this.at.map(x => x || '.').join('') + this.turn + this.castle + e; }
   see() { const k = this.key(), n = (this.seen.get(k) || 0) + 1; this.seen.set(k, n); this.times = n; }
@@ -25,7 +25,8 @@ class Game {
   }
   king(side) { return this.at.indexOf(side ? 'K' : 'k'); }
   check() { return this.attacked(this.king(this.turn), !this.turn); }
-  legal() {
+  legal() { return this.known ??= this.find(); } // the same until a move is played
+  find() {
     const { at, turn } = this, out = [], add = (from, to, more) => {
       const saved = [at[from], at[to]], v = more?.ep ? to + (turn ? -8 : 8) : -1, cap = v >= 0 ? at[v] : '';
       at[to] = at[from]; at[from] = ''; if (v >= 0) at[v] = '';
@@ -56,6 +57,7 @@ class Game {
   }
   play(m) {
     const { at } = this, p = at[m.from];
+    this.known = null;
     this.half = p.toLowerCase() === 'p' || at[m.to] ? 0 : this.half + 1;
     at[m.to] = m.pr ? (this.turn ? m.pr.toUpperCase() : m.pr) : p; at[m.from] = '';
     if (m.ep) at[m.to + (this.turn ? -8 : 8)] = '';

@@ -1,0 +1,23 @@
+DRIFT
+  Copyright (c) 2026 Calombo23. MIT licence: see Drift.txt
+
+QUICKJS-NG (inside the drift program: it runs the compiler)
+  MIT licence: see QuickJS.txt
+  https://github.com/quickjs-ng/quickjs, version 0.19.0
+
+ONLY IN THE WINDOWS DOWNLOAD, in the folder "gcc":
+
+GCC and GNU BINUTILS
+  GNU General Public Licence, version 3: see GPL-3.txt
+  The programs are unchanged. They come from w64devkit 2.12.1, which has the
+  complete source code of everything in it here:
+  https://github.com/skeeto/w64devkit/releases/download/v2.12.1/source.tar
+  If that address ever stops working, ask at
+  https://github.com/Calombo23/drift/issues and you will get the source there.
+
+  What you make with them is yours: the GCC Runtime Library Exception lets you
+  share your engine under any licence you like.
+  https://www.gnu.org/licenses/gcc-exception-3.1.html
+
+MINGW-W64 (headers and libraries)
+  Several free licences: see MinGW-w64.txt

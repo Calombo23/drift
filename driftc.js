@@ -1539,7 +1539,11 @@ static void dr_parallel(int n, void (*f)(int32_t)) {
 
 // ------------------------------------------------------------ command line
 function build(src, out, o) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drift-')), c = path.join(dir, 'out.c');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drift-'));
+  try { return make(src, out, o, dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+function make(src, out, o, dir) {
+  const c = path.join(dir, 'out.c');
   FILE = path.basename(src);
   fs.writeFileSync(c, compile(load(src), o));
   const cc = o.cc || ['gcc', 'clang', 'cc'].find(x => !spawnSync(x, ['--version']).error);
@@ -1567,17 +1571,18 @@ function build(src, out, o) {
       go([`-fprofile-use=${prof}.data`]);
     } else go([`-fprofile-use=${prof}`, '-fprofile-partial-training', '-Wno-missing-profile']);
   } else go([]);
-  fs.rmSync(dir, { recursive: true, force: true });
   return path.resolve(out);
 }
+const ME = typeof host === 'undefined' ? 'node driftc.js' : 'drift';
 const USAGE = `Drift 2
-  driftc build FILE [-o NAME]     make a program       --pgo "ARGS" train it   --check find mistakes
-  driftc run FILE [ARGS]          make it and run it   --cc NAME   --arch NAME
-  driftc c FILE                   print the C code
-  driftc match A B                play two engines     --nodes 5000 | --ms 100   --games 400   --threads 2
-                                  A and B are programs, or .drift files to build
-  driftc tune FILE                improve every "tune" number by self-play   --minutes 10   --nodes 5000   --write
-  driftc test                     run the test suite`;
+
+  ${ME} build FILE [-o NAME]   make a program       --pgo "ARGS" train it   --check find mistakes
+  ${ME} run FILE [ARGS]        make it and run it   --cc NAME   --arch NAME
+  ${ME} c FILE                 print the C code
+  ${ME} match A B              play two engines     --nodes 5000 | --ms 100   --games 400   --threads 2
+      A and B are programs, or .drift files to build
+  ${ME} tune FILE              improve every "tune" number by self-play   --minutes 10   --nodes 5000   --write${typeof host === 'undefined' ? `
+  ${ME} test                   run the test suite` : ''}`;
 async function cli([cmd, src, ...rest]) {
   const o = {}, args = [];
   const VALUE = ['pgo', 'cc', 'arch', 'nodes', 'ms', 'games', 'minutes', 'threads', 'seed'], SWITCH = ['check', 'write'];
@@ -1589,12 +1594,14 @@ async function cli([cmd, src, ...rest]) {
     else if (a.startsWith('--') && VALUE.includes(w)) o[w] = rest[++i] ?? '';
     else args.push(a);
   }
-  const temp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'drift-')), 'program');
-  if (cmd === 'test') return require('./tests/run.js');
+  const temps = [], temp = () => { temps.push(fs.mkdtempSync(path.join(os.tmpdir(), 'drift-'))); return path.join(temps.at(-1), 'program'); };
+  const tidy = () => { for (const t of temps) try { fs.rmSync(t, { recursive: true, force: true }); } catch {} }; // Windows keeps a program that is still closing
+  try {
+  if (cmd === 'test' && typeof host === 'undefined') return require('./tests/run.js');
   if (!src || !['build', 'run', 'c', 'match', 'tune'].includes(cmd)) { console.log(USAGE); process.exit(1); }
   if (cmd === 'c') { FILE = path.basename(src); console.log(compile(load(src), o)); }
   if (cmd === 'build') build(src, out ?? path.basename(src, '.drift'), o);
-  if (cmd === 'run') process.exit(spawnSync(build(src, temp(), o), args, { stdio: 'inherit' }).status ?? 1);
+  if (cmd === 'run') { const r = spawnSync(build(src, temp(), o), args, { stdio: 'inherit' }); tidy(); process.exit(r.status ?? 1); }
   if (cmd === 'match') {
     const ready = f => f.endsWith('.drift') ? build(f, temp(), o) : f;
     if (!args[0]) throw new DriftError('match needs two engines');
@@ -1606,7 +1613,8 @@ async function cli([cmd, src, ...rest]) {
     if (!TUNES.length) throw new DriftError('Mark a number first, like: tune 85 or tune 85 in 40 to 150');
     await require('./match.js').tune(exe, TUNES, o);
   }
+  } finally { if (temps.length) { await new Promise(r => setTimeout(r, 300)); tidy(); } }
 }
 const compileFile = (src, o = {}) => { ERRORS.length = TUNES.length = 0; FILE = path.basename(src); return compile(load(src), o); };
-module.exports = { compile, load, build, compileFile, DriftError };
-if (require.main === module) cli(process.argv.slice(2)).catch(e => { if (!(e instanceof DriftError)) throw e; console.error(e.message); process.exit(1); });
+module.exports = { compile, load, build, compileFile, cli, DriftError };
+if (require.main && require.main === module) cli(process.argv.slice(2)).catch(e => { if (!(e instanceof DriftError) && e.constructor.name !== 'EngineError') throw e; console.error(e.message); process.exit(1); });
