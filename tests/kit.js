@@ -4,7 +4,7 @@
 const fs = require('fs'), path = require('path'), os = require('os'), { spawnSync } = require('child_process');
 const WIN = process.platform === 'win32', given = path.resolve(process.argv[2]), root = path.join(__dirname, '..');
 // A folder name with a space and accents, as many people have
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'João Ção ')), kit = path.join(home, 'drift'); fs.cpSync(given, kit, { recursive: true });
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'João Ção ')), kit = path.join(home, 'drift'); fs.cpSync(given, kit, { recursive: true, filter: () => true }); // without a filter, Node.js 22 for Windows gets accents wrong
 const temp = path.join(home, 'temp folder'); fs.mkdirSync(temp);
 const PATH = WIN ? `${process.env.SystemRoot}\\System32` : '/usr/bin:/bin', env = { SystemRoot: process.env.SystemRoot, TEMP: temp, TMP: temp, TMPDIR: temp, PATH };
 const exe = path.join(kit, WIN ? 'drift.exe' : 'drift');
