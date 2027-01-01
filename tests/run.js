@@ -11,7 +11,9 @@ const out = (exe, args = [], input = '') => { const r = spawnSync(exe, args, { e
 const Wasm = require('../web/wasm.js');
 const web = (f, check, args = [], input = '') => { const blobs = []; let s = ''; Wasm.run(new WebAssembly.Module(Wasm.compile(compileFile(f, { web: blobs, check }), blobs)), { args, input, print: x => { s += x; } }); return s.trim().replace(/\n/g, '|'); };
 // Each program runs four times: optimised and with checks, as a normal program and as WebAssembly. All must agree.
-const runs = (name, src, want) => { for (const o of [{}, { check: true }]) { let r; try { r = out(make(src, o)); } catch (e) { r = e.message; } check(name + (o.check ? ' (checked)' : ''), r, want); }
+// Where both are installed, clang builds it too: it takes other shortcuts than gcc, so it finds other mistakes
+const CLANG = !/clang/i.test(spawnSync('gcc', ['--version'], { encoding: 'utf8' }).stdout ?? 'clang') && !spawnSync('clang', ['--version']).error && process.platform === 'linux';
+const runs = (name, src, want) => { for (const o of [{}, { check: true }, ...(CLANG ? [{ cc: 'clang' }] : [])]) { let r; try { r = out(make(src, o)); } catch (e) { r = e.message; } check(name + (o.check ? ' (checked)' : o.cc ? ' (clang)' : ''), r, want); }
   for (const c of [false, true]) { const f = path.join(dir, 'web.drift'); fs.writeFileSync(f, src); let r; try { r = web(f, c); } catch (e) { r = e.stack; } check(`${name} (web${c ? ', checked' : ''})`, r, want); } };
 const main = b => `fn main()\n${b}\nend\n`;
 const wrong = (name, src, want) => { let r = 'it compiled'; try { make(src); } catch (e) { if (!(e instanceof DriftError)) throw e; r = e.message; } check(name, r, want); };

@@ -8,11 +8,11 @@ const sampler = file => `
 #define DR_SEEN 65536
 static uint64_t dr_seen[DR_SEEN]; static volatile int dr_looks;
 #ifdef _WIN32
-static HANDLE dr_main_thread;
+static HANDLE dr_main_thread, dr_looker; static volatile LONG dr_enough;
 static DWORD WINAPI dr_look(void *x) {
   HMODULE m = LoadLibraryA("winmm.dll"); if (m) { UINT (WINAPI *begin)(UINT) = (void *)GetProcAddress(m, "timeBeginPeriod"); if (begin) begin(1); }
   uint64_t base = (uint64_t)GetModuleHandleA(0);
-  while (dr_looks < DR_SEEN) {
+  while (dr_looks < DR_SEEN && !dr_enough) {
     Sleep(1);
     CONTEXT c; memset(&c, 0, sizeof c); c.ContextFlags = CONTEXT_CONTROL;
     if (SuspendThread(dr_main_thread) == (DWORD)-1) continue;
@@ -42,6 +42,10 @@ static void dr_look(int s, siginfo_t *i, void *u) {
 }
 #endif
 static void dr_looked(void) {
+#ifdef _WIN32
+  /* Stop looking first. If Windows closed that thread while it had us paused, nobody would wake us up again */
+  InterlockedExchange(&dr_enough, 1); WaitForSingleObject(dr_looker, INFINITE);
+#endif
   int n = dr_looks;
 #ifdef _WIN32
   FILE *f = _wfopen(L${JSON.stringify(file)}, L"a"); /* folder names can have accents */
@@ -54,7 +58,7 @@ __attribute__((constructor)) static void dr_speed(void) {
   atexit(dr_looked);
 #ifdef _WIN32
   DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &dr_main_thread, 0, 0, DUPLICATE_SAME_ACCESS);
-  CreateThread(0, 1 << 20, dr_look, 0, 0, 0);
+  dr_looker = CreateThread(0, 1 << 20, dr_look, 0, 0, 0);
 #else
   struct sigaction a; memset(&a, 0, sizeof a); a.sa_sigaction = dr_look; a.sa_flags = SA_SIGINFO | SA_RESTART; sigaction(SIGPROF, &a, 0);
   struct sigevent e; memset(&e, 0, sizeof e); e.sigev_notify = SIGEV_THREAD_ID; e.sigev_signo = SIGPROF;
@@ -116,7 +120,9 @@ async function run(src, exe, args, file, names, sources) {
       if (!at[2]) add(lines, `${at[1]}:${at[3]}`); // the parts of a search are not lines anyone wrote
       add(fns, at[2] ? `${name.split(':')[0]}: ${at[2]}` : name); found = true; break;
     }
-    if (!found) add(fns, '(the system: memory, clock, printing)');
+    // clang gives some instructions no line: then at least the function is known
+    const own = l.filter((_, i) => i % 2 === 0).map(x => title(x.replace(/\.(constprop|isra|part|cold|lto_priv).*$/, ''), names)).find(Boolean);
+    if (!found) add(fns, own ?? '(the system: memory, clock, printing)');
   }
   const out = [], share = x => `${(x / total * 100).toFixed(1).padStart(5)}%`, top = (m, k) => [...m].sort((a, b) => b[1] - a[1]).slice(0, k).filter(x => x[1] / total >= 0.005);
   out.push(`Where the time goes in ${path.basename(src)}${args.length ? ' ' + args.join(' ') : ''}${engine ? ', thinking about 4 positions' : ''}: ${total} looks${runs > 1 ? ` in ${runs} runs` : ''}`, '', 'By function');

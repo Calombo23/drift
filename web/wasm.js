@@ -363,7 +363,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     const i16 = t => t.k === 'i' && t.bits === 16 && t.signed;
     const peel = e => e.op === 'cast' && e.t.k === 'i' && e.t.bits >= 16 && e.e.t.k === 'i' && e.e.t.bits >= 16 ? peel(e.e) : e;
     let before = [], lane = 0; // work done once ahead of the loop, and the byte offset of an unrolled step
-    const fromBase = e => { const b = F.local(I32); before.push(() => { flat(e.e); LL.set(b); }); return b; }; // where an array starts
+    const fromBase = e => { const b = F.local(I32); before.push(() => { if (e.e.t.k === 'p') gen(e.e); else flat(e.e); LL.set(b); }); return b; }; // where an array starts
     const atStep = (b, i) => { LL.get(b); LL.get(i.loc); k32(1); op(0x74, 0x6a); };
     function v16(e, i) { // a function that leaves 8 lanes, right in their low 16 bits, or null
       e = peel(e);
