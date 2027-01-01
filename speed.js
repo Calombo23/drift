@@ -42,7 +42,12 @@ static void dr_look(int s, siginfo_t *i, void *u) {
 }
 #endif
 static void dr_looked(void) {
-  int n = dr_looks; FILE *f = fopen(${JSON.stringify(file)}, "a");
+  int n = dr_looks;
+#ifdef _WIN32
+  FILE *f = _wfopen(L${JSON.stringify(file)}, L"a"); /* folder names can have accents */
+#else
+  FILE *f = fopen(${JSON.stringify(file)}, "a");
+#endif
   if (f) { for (int i = 0; i < n; i++) fprintf(f, "0x%llx\\n", (unsigned long long)dr_seen[i]); fclose(f); }
 }
 __attribute__((constructor)) static void dr_speed(void) {
@@ -77,8 +82,9 @@ const THINK = ['startpos', 'fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPP
 const think = exe => new Promise(done => {
   const p = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'] }); let i = 0, text = '';
   const next = () => p.stdin.write(i < THINK.length ? `position ${THINK[i++]}\ngo movetime 1500\n` : 'quit\n');
-  p.stdin.on('error', () => {}); p.on('error', () => done(1)); p.on('exit', c => done(c ?? 1));
-  p.stdout.on('data', d => { text += d; while (/^bestmove.*\n/m.test(text)) { text = text.replace(/^[^]*?bestmove.*\n/, ''); next(); } });
+  const late = setTimeout(() => p.kill(), 30000); // an engine that never answers
+  p.stdin.on('error', () => {}); p.on('error', () => done(1)); p.on('exit', c => { clearTimeout(late); done(c ?? 1); });
+  p.stdout.on('data', d => { text += String(d).replace(/\r/g, ''); while (/^bestmove.*\n/m.test(text)) { text = text.replace(/^[^]*?bestmove.*\n/, ''); next(); } });
   next();
 });
 
