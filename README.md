@@ -417,16 +417,16 @@ These don't simply add up: beating your own older versions overstates progress, 
 
 ### How strong is that?
 
-**About 3,250 on the CCRL Blitz scale**, measured against [Stash](https://github.com/mhouppin/stash-bot), an open-source engine with rated versions ([list of 25 December 2026](https://computerchess.org.uk/404/rating_list_all.html)). 60 games against each, 8 seconds plus 0.08 per move, one thread, random balanced openings played from both sides:
+**About 3,300 on the CCRL Blitz scale**, measured against [Stash](https://github.com/mhouppin/stash-bot), an open-source engine with rated versions ([list of 25 December 2026](https://computerchess.org.uk/404/rating_list_all.html)). 60 games against each, 8 seconds plus 0.08 per move, one thread, random balanced openings played from both sides:
 
-| Opponent | Rating | 30 December | 40 million positions | 63 million | 512 wide, 81 million (now) | Drift's rating now |
-|---|---|---|---|---|---|---|
-| Stash 27 | 3049 | 34 / 60 | 39 / 60 | 39 / 60 | 44.5 / 60 | 3232 |
-| Stash 30 | 3153 | 33.5 / 60 | 35 / 60 | 40 / 60 | 41 / 60 | 3287 |
-| Stash 33 | 3273 | 19 / 60 | 28 / 60 | 26 / 60 | 29 / 60 | 3261 |
-| **Average** | | 3143 | 3206 | 3219 | **3260** | |
+| Opponent | Rating | 30 December | 31 December | 1 January, version 2.2.1 | Drift's rating now |
+|---|---|---|---|---|---|
+| Stash 27 | 3049 | 34 / 60 | 44.5 / 60 | 45.5 / 60 | 3248 |
+| Stash 30 | 3153 | 33.5 / 60 | 41 / 60 | 44 / 60 | 3329 |
+| Stash 33 | 3273 | 19 / 60 | 29 / 60 | 38 / 60 | 3368 |
+| **Average** | | 3143 | 3260 | **3315** | |
 
-These games were played before the engine became about 30% faster on 1 January, so it should be a little stronger now. Single steps between columns are too small for these games to prove; the direct matches in the table above are the evidence for those. This is an estimate, not an official rating: the games are much faster than CCRL's, all opponents come from one engine family, and with 180 games the average alone can be off by about 35 points either way.
+No game was lost on time. The three answers are 120 points apart, which shows how rough this is. This is an estimate, not an official rating: the games are much faster than CCRL's, all opponents come from one engine family, and with 180 games the average alone can be off by about 35 points either way.
 
 Against Stockfish 19 (the "lite" WebAssembly build, one thread, 0.1 s per move):
 
