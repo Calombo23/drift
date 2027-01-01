@@ -1639,7 +1639,6 @@ function make(src, out, o, dir) {
     // Windows gives functions a 16-byte aligned stack only, so aligned vector moves would crash there
     ...(windows ? ['-static', '-Wl,--stack,67108864', ...(clang ? [] : ['-Wa,-muse-unaligned-vector-move'])] : [])];
   const wasm = /wasm/.test(cc), linux = process.platform === 'linux' && !windows && !wasm;
-  if (!o.check && !clang) flags.push('--param=inline-unit-growth=100', '--param=max-inline-insns-auto=100'); // Drift code is many small functions: put more of them inside each other
   if (linux) flags.push('-no-pie', '-fno-pie'); // tables at fixed addresses are quicker to reach
   if (wasm) flags.push('-msimd128', '-s', '-Wl,-z,stack-size=8388608');
   const go = extra => { const r = spawnSync(exe, [...pre, ...flags, ...extra, c, '-o', out, ...(wasm ? [] : ['-lpthread'])], { encoding: 'utf8' }); if (r.status !== 0) throw new DriftError(r.stderr || `Can't run ${cc}`); };
