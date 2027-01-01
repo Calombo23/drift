@@ -27,9 +27,10 @@ fn main()
     bench()
     return
   end
+  "Calombo23" -> uci_author
   uci_options(16384, 256, yes)
   while yes
-    when uci_next("Drift 2")
+    when uci_next("Drift 2.2.1")
       is UCI_SETUP                      # no clock is running: get the memory ready now
         think_memory(uci_hash)
         forget()

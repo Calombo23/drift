@@ -31,6 +31,7 @@ module.exports = ({ runs, wrong, main }) => {
   runs('both ways of finding sliding moves', 'use "ROOT/chess.drift"\n'.replace('ROOT', require('path').join(__dirname, '..')) + main('  0 -> wrong\n  0x9E3779B97F4A7C15 -> r: u64\n  each i in 0 upto 20000\n    r ^ r << 13 -> r\n    r ^ r >> 7 -> r\n    r ^ r << 17 -> r\n    bits(r) & bits(r >> 9 ^ r << 5) -> occ\n    i & 63 -> s\n    if rook(s, occ) != rook_slow(s, occ) or bishop(s, occ) != bishop_slow(s, occ) then 1 ->+ wrong\n  end\n  say(wrong)'), '0');
   wrong('missing library names the line', 'use "nowhere.drift"\n' + main('  say(1)'), /:1: Can't find "nowhere\.drift"/);
 
+  runs('text starts empty', 'struct P\n  name: text\nend\nvar t: text\n' + main('  var p: P\n  say("[{t}] [{p.name}] {t == ""} {t == "x"} {number(t)} [{word(t, 0)}]")\n  when t\n    is "a" then say("a")\n    is "" then say("empty")\n  end\n  "hi" -> t\n  say(t == "hi")').replace('{t == ""} {t == "x"}', '').replace('say("[', 'say(t == "", t == "x", "['), 'yesno[] []  0 []|empty|yes');
   // Whole lists at once: everything on the right is worked out as it was before, and only once
   const L = '  var a: int[64]\n  each i in 0 upto 64\n    i + 1 -> a[i]\n  end\n', N = 'var calls: int\nfn next(): int\n  1 ->+ calls\n  return calls\nend\n';
   runs('a list plus its own first number', main(L + '  a + a[0] -> a\n  say(a[0], " ", a[1], " ", a[63])'), '2 3 65');

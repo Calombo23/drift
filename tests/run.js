@@ -97,6 +97,7 @@ check('uci_go works as before', talks(GO, ['uci', 'isready', 'go', 'ucinewgame',
 // Settings people can change in their chess app
 const lines = (out, d) => out.split(/\r?\n/).filter(x => x.startsWith(`info depth ${d} `));
 const offers = uci(['uci', 'isready']);
+check('has a full version and an author', offers, /id name Drift \d+\.\d+\.\d+\r?\nid author Calombo23/);
 for (const o of ['Hash type spin default 64', 'MultiPV type spin', 'Ponder type check', 'Threads type spin', 'Clear Hash type button']) check(`offers ${o.split(' type')[0]}`, offers, new RegExp(`option name ${o}`));
 const four = lines(uci(['setoption name MultiPV value 4', 'position startpos', 'go depth 3', 'isready']), 3);
 check('shows four best moves', `${four.length} ${new Set(four.map(x => x.match(/ pv (\S+)/)?.[1])).size} ${four.map(x => x.match(/multipv (\d)/)?.[1]).join('')}`, /^4 4 1234$/);

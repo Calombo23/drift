@@ -42,6 +42,7 @@ var uci_new_game: bool                  # yes if a new game began: a good time t
 
 var uci_quiet: bool                     # yes: don't listen or print, for speed tests
 var uci_quit: bool
+var uci_author: text                     # your name, shown in chess apps. Set it before the loop
 var uci_changed: bool = yes             # the engine has something to prepare
 var uci_most_hash: int                  # what uci_options allowed
 var uci_most_lines: int
@@ -87,7 +88,8 @@ fn uci_next(name: text): UciStep
     when word(l, 0)
       is "uci"
         say("id name {name}")
-        say("id author made with Drift")
+        write("id author ")
+        say(if uci_author == "" then "made with Drift" else uci_author)
         say("option name Threads type spin default 1 min 1 max 256")
         if uci_most_hash > 0
           say("option name Hash type spin default {uci_hash} min 1 max {uci_most_hash}")

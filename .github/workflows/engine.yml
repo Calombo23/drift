@@ -27,19 +27,20 @@ jobs:
         with: { node-version: 22 }
       - name: Build
         run: |
+          v=$(sed -n 's/.*uci_next("Drift \([0-9.]*\)").*/\1/p' engine.drift); test -n "$v"; echo "V=$v" >> "$GITHUB_ENV" # the version is in the name: testers keep many
           mkdir -p files/drift-${{ matrix.system }}
-          node driftc.js build engine.drift -o files/drift-${{ matrix.system }}/drift${{ matrix.exe }} --cc "${{ matrix.cc }}" --arch x86-64-v3 --pgo bench
-          node driftc.js build engine.drift -o files/drift-${{ matrix.system }}/drift-older-pc${{ matrix.exe }} --cc "${{ matrix.cc }}" --arch x86-64-v2 --pgo bench
+          node driftc.js build engine.drift -o files/drift-${{ matrix.system }}/drift-$v${{ matrix.exe }} --cc "${{ matrix.cc }}" --arch x86-64-v3 --pgo bench
+          node driftc.js build engine.drift -o files/drift-${{ matrix.system }}/drift-$v-older-pc${{ matrix.exe }} --cc "${{ matrix.cc }}" --arch x86-64-v2 --pgo bench
           cp LICENSE files/drift-${{ matrix.system }}/LICENSE.txt
           cp release/README.txt files/drift-${{ matrix.system }}/README.txt
       - name: Both must search exactly the same positions
         run: |
           cd files/drift-${{ matrix.system }}
-          for e in drift drift-older-pc; do ./$e${{ matrix.exe }} bench | tail -1 | tee $e.log; done
-          test "$(cut -d' ' -f1 drift.log)" = "$(cut -d' ' -f1 drift-older-pc.log)"
+          for e in drift-$V drift-$V-older-pc; do ./$e${{ matrix.exe }} bench | tail -1 | tee $e.log; done
+          test "$(cut -d' ' -f1 drift-$V.log)" = "$(cut -d' ' -f1 drift-$V-older-pc.log)"
           printf 'uci\nisready\nposition startpos moves e2e4\ngo movetime 300\n' > in.log
-          (cat in.log; sleep 2; echo quit) | ./drift${{ matrix.exe }} | tee out.log
-          grep -q uciok out.log && grep -q '^bestmove' out.log
+          (cat in.log; sleep 2; echo quit) | ./drift-$V${{ matrix.exe }} | tee out.log
+          grep -q "id name Drift $V" out.log && grep -q uciok out.log && grep -q '^bestmove' out.log
           rm *.log; ls -l
       - uses: actions/upload-artifact@v4
         with:

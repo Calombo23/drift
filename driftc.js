@@ -928,6 +928,8 @@ function compile(decls, opt = {}) {
   const wide = i => { opt.simd = true; return i; }; // the program has SIMD loops
   const known = new Map();
   const define = (id, line) => { if (known.has(id) || BUILTIN[id] || TYPES[id]) fail(`"${id}" is already defined ${known.has(id) ? `in ${known.get(id)?.file}, line ${known.get(id)?.n}` : 'by Drift itself'}. Pick another name`, line); known.set(id, line); };
+  // A text that was never given a value is empty text, like numbers start at zero. In memory it is no address at all
+  const txt = c => opt.web || /^"/.test(c) ? c : `dr_text(${c})`;
   const TYPES = { int: 'i32', ...Object.fromEntries(['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bits', 'bool', 'text'].map(x => [x, x])) };
 
   const K = (v, t = 'lit') => { v = wrap(v, t); return { t, k: v, c: t === 'lit' || t === 'bool' ? num(v) : `(${CT[t]})${num(v)}` }; };
@@ -1013,7 +1015,7 @@ function compile(decls, opt = {}) {
     '==': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '>': (a, b) => a > b, '<=': (a, b) => a <= b, '>=': (a, b) => a >= b };
   function binop(op, a, b, line) {
     const cmp = ['==', '!=', '<', '>', '<=', '>='].includes(op);
-    if (a.t === 'text' && b.t === 'text' && cmp) return { t: 'bool', c: `(strcmp(${a.c}, ${b.c}) ${op} 0)` };
+    if (a.t === 'text' && b.t === 'text' && cmp) return { t: 'bool', c: `(strcmp(${txt(a.c)}, ${txt(b.c)}) ${op} 0)` };
     a = scalar(a, line, `beside ${op}`); b = scalar(b, line, `beside ${op}`);
     if (a.t === 'bool' && b.t === 'bool' && '&|^'.includes(op)) return { t: 'bool', c: `(${a.c} ${op} ${b.c})` };
     if (enums.has(a.t) && enums.has(b.t) && a.t !== b.t) fail(`This mixes ${a.t} with ${b.t}`, line);
@@ -1069,9 +1071,9 @@ function compile(decls, opt = {}) {
     input_open: [0, () => ({ t: 'bool', c: '(!dr_eof)' })],
     input_ready: [0, () => ({ t: 'bool', c: 'dr_ready()' })],
     arg: [1, ([a], l) => ({ t: 'text', c: `dr_arg(${scalar(a, l).c})` })],
-    word: [2, ([a, b], l) => ({ t: 'text', c: `dr_word(${convert(a, 'text', l).c}, ${scalar(b, l).c})` })],
-    char: [2, ([a, b], l) => ({ t: 'i32', c: `((int32_t)${convert(a, 'text', l).c}[${scalar(b, l).c}])` })],
-    number: [1, ([a], l) => ({ t: 'i64', c: `((int64_t)atoll(${convert(a, 'text', l).c}))` })],
+    word: [2, ([a, b], l) => ({ t: 'text', c: `dr_word(${txt(convert(a, 'text', l).c)}, ${scalar(b, l).c})` })],
+    char: [2, ([a, b], l) => ({ t: 'i32', c: `((int32_t)${txt(convert(a, 'text', l).c)}[${scalar(b, l).c}])` })],
+    number: [1, ([a], l) => ({ t: 'i64', c: `((int64_t)atoll(${txt(convert(a, 'text', l).c)}))` })],
     crash: [0, () => ({ t: 'void', c: '(fflush(stdout), exit(1))' })],
     write_char: [1, ([a], l) => ({ t: 'void', c: `putchar(${scalar(a, l).c})` })],
     say: [-1, (a, l) => print(a, l, '\\n')], write: [-1, (a, l) => print(a, l, '')],
@@ -1079,7 +1081,7 @@ function compile(decls, opt = {}) {
   function print(args, line, tail) {
     const f = [], v = [];
     for (let a of args) {
-      if (a.t === 'text') { f.push('%s'); v.push(a.c); continue; }
+      if (a.t === 'text') { f.push('%s'); v.push(txt(a.c)); continue; }
       a = scalar(a, line);
       if (enums.has(a.t)) { f.push('%s'); v.push(`dr_name(names_${a.t}, ${enums.get(a.t).length}, ${a.c})`); }
       else if (a.t === 'bool') { f.push('%s'); v.push(`(${a.c} ? "yes" : "no")`); }
@@ -1283,7 +1285,7 @@ function compile(decls, opt = {}) {
         const r = rd(ex(s.e, env)), u = `w${++uid}`, seen = new Set();
         if (r.t !== 'text' && !isInt(r.t)) fail(`"when" needs a number, enum or text, got ${tname(r.t)}`, line);
         const v = r.k !== undefined ? r : { t: r.t === 'lit' ? 'i32' : r.t, c: u };
-        let out = r.k !== undefined ? '' : `const ${r.t === 'text' ? 'char *' : CT[v.t]} ${u} = ${r.c};\n`, tests = [];
+        let out = r.k !== undefined ? '' : `const ${r.t === 'text' ? 'char *' : CT[v.t]} ${u} = ${r.t === 'text' ? txt(r.c) : r.c};\n`, tests = [];
         for (const c of s.cases) {
           let any = null;
           for (const x of c.vs) {
@@ -1558,6 +1560,7 @@ static __attribute__((unused)) void dr_huge(void *p, size_t n) {
   madvise(p, n, MADV_HUGEPAGE);
 #endif
 }
+static inline __attribute__((unused)) const char *dr_text(const char *s) { return s ? s : ""; }
 /* Empties a big piece of memory, on up to 8 cores at once. The computer only really hands memory out when it is first
    used, so this also gets that over with */
 #ifdef __wasm__
