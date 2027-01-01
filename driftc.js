@@ -13,7 +13,7 @@ const { spawnSync } = require('child_process');
 
 class DriftError extends Error {}
 let FILE = '';
-const ERRORS = [], TUNES = [], USES = new Map(); // USES: which files each file can see
+const ERRORS = [], TUNES = [], SOURCES = new Map(), NAMES = new Map(), USES = new Map(); // USES: which files each file can see
 // Remember a mistake and carry on, so one run shows them all
 const note = e => { if (!(e instanceof DriftError)) throw e; if (!ERRORS.includes(e.message)) ERRORS.push(e.message); if (ERRORS.length >= 20) stopIfWrong(); };
 const stopIfWrong = () => { if (ERRORS.length) { const m = ERRORS.splice(0); throw new DriftError(m.join('\n') + (m.length > 1 ? `\n${m.length} mistakes` : '')); } };
@@ -326,7 +326,8 @@ function load(file, seen = new Set()) {
   seen.add(file);
   if (!fs.existsSync(file)) throw new DriftError(`Can't find ${file}`);
   const sees = new Set(); USES.set(me, sees);
-  return parse(lex(fs.readFileSync(file, 'utf8'), path.basename(file), file))
+  const text = fs.readFileSync(file, 'utf8'); SOURCES.set(me, text);
+  return parse(lex(text, me, file))
     .map(d => ({ ...d, dir: path.dirname(file) })).flatMap(d => {
       if (d.k !== 'use') return [d];
       const full = path.resolve(path.dirname(file), d.v);
@@ -342,7 +343,7 @@ function load(file, seen = new Set()) {
 const SEARCH_PARTS = {
   moves: { must: 'to list the legal moves' }, play: { must: 'to make a move', move: true },
   leaf: { must: 'to score a position at full depth' }, none: { must: 'to score a position with no moves' },
-  order: { move: true }, cut: {}, drop: { move: true }, reduce: { move: true }, learn: { move: true },
+  order: { move: true }, possible: { move: true }, cut: {}, drop: { move: true }, drop_rest: {}, reduce: { move: true }, learn: { move: true },
   draw: {}, check: {}, estimate: {}, extend: {}, pass: {},
   memory: { exprs: 2 }, win: { exprs: 1 }, halt: {}, begin: {}, report: {},
 };
@@ -489,6 +490,8 @@ function expandSearch(d, decls) {
   const m = list.fields.find(f => f[0] === 'm')?.[1], size = m?.dims[0];
   if (!size || !list.fields.some(f => f[0] === 'n')) fail(`${L} needs two fields: "n", how many moves, and "m", an array of moves`, P.moves.line);
   if (P.memory && !['u8', 'u16'].includes(m.id)) fail(`"memory" keeps moves in 16 bits, so ${L}.m must be u8 or u16`, P.memory.line);
+  if (P.drop_rest && !(P.drop && P.order)) fail('"drop_rest" works together with "drop" and "order", so the search needs both', P.drop_rest.line);
+  if (P.possible && !P.memory) fail('"possible" is about the remembered move, so the search also needs "memory"', P.possible.line);
   const on = (w, code) => P[w] ? code : '', sorted = P.order || P.memory;
   // What each part can see: [name, type] pairs become its inputs
   const known = [...(P.check ? ['checked: bool'] : []), ...(P.estimate ? ['static: int'] : [])];
@@ -496,16 +499,29 @@ function expandSearch(d, decls) {
   const at = ['depth: int', 'ply: int', 'alpha: int', 'beta: int'], v = w => `${P[w]?.v}: int`;
   const SEES = {
     moves: [`var ${P.moves.v}: ${L}`], play: [v('play'), 'ply: int'], leaf: at, none: ['ply: int', ...(P.check ? ['checked: bool'] : [])],
-    order: [v('order'), 'ply: int'], cut: [...at, ...known], drop: [v('drop'), 'nth: int', 'best: int', ...at, ...known],
+    order: [v('order'), 'ply: int'], possible: [v('possible'), 'ply: int'], cut: [...at, ...known], drop: [v('drop'), 'nth: int', 'best: int', ...at, ...known],
+    drop_rest: ['nth: int', 'best: int', ...at, ...known],
     reduce: [v('reduce'), 'nth: int', ...at, ...known], learn: [v('learn'), 'good: bool', 'refuter: int', 'depth: int', 'ply: int'],
     draw: ['ply: int'], check: [], estimate: ['ply: int'], extend: ['depth: int', 'ply: int', 'known: int', ...(P.check ? ['checked: bool'] : [])], pass: [...at, ...known],
   };
-  const GIVES = { leaf: 'int', none: 'int', order: 'int', cut: 'int', drop: 'bool', reduce: 'int', draw: 'bool', check: 'bool', estimate: 'int', extend: 'int', pass: 'bool' };
-  const LAST = { cut: NO_CUT, drop: 'no', reduce: '0', extend: '0', draw: 'no', pass: 'no' };
+  const GIVES = { leaf: 'int', none: 'int', order: 'int', possible: 'bool', cut: 'int', drop: 'bool', drop_rest: 'int', reduce: 'int', draw: 'bool', check: 'bool', estimate: 'int', extend: 'int', pass: 'bool' };
+  const LAST = { possible: 'no', cut: NO_CUT, drop: 'no', drop_rest: BIG, reduce: '0', extend: '0', draw: 'no', pass: 'no' };
   const hooks = Object.entries(SEES).filter(([w]) => P[w]).map(([w, sees]) =>
     `fn ${id}__${w}[us: 0 to 1, pv: int](${w === 'play' || w === 'pass' ? 'var ' : ''}${[`${b}: ${S}`, ...sees].join(', ')})${GIVES[w] ? ': ' + GIVES[w] : ''}\n${LAST[w] ? `return ${LAST[w]}\n` : ''}end`).join('\n');
   const ask = (w, ...args) => `${id}__${w}[us, pv](${['b', ...args].join(', ')})`;
   const walk = (us, pv, args) => `-${id}__walk[${us}, how, ${pv}](next, ${args})`;
+  const make_list = `#~ sorting the moves
+  0 -> l.n
+  ${ask('moves', 'l')}
+  int(l.n) -> n
+  ${sorted ? `if how != MINIMAX
+    each i in 0 upto n
+      int(l.m[i]) -> m
+      ${P.order ? `${ask('order', 'm', 'ply')}` : '0'} -> s[i]
+      ${on('memory', 'if m == hint and hint != 0 then 1 << 30 -> s[i]')}
+    end
+  end` : ''}
+  #~`;
   const src = `
 struct ${id}__Entry: 16
   key: u64
@@ -692,7 +708,8 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
   ${on('check', `${ask('check')} -> checked`)}
   ${on('estimate', `0 -> static
   if how != MINIMAX and pv == 0${P.check ? ' and not checked' : ''} then ${ask('estimate', 'ply')} -> static`)}
-  ${on('memory', `${id}__key(b) -> key
+  ${on('memory', `#~ reading the hash table
+  ${id}__key(b) -> key
   ${id}__slot(b) -> at
   if how != MINIMAX
     if ${id}__tt[at].key == key and ${id}__tt[at].bound != 0
@@ -706,6 +723,7 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
       end
     end
   end`)}
+  #~
   ${on('extend', `if how != MINIMAX then ${ask('extend', 'depth', 'ply', 'hint', ...(P.check ? ['checked'] : []))} ->+ depth`)}
   ${on('cut', `if how != MINIMAX and pv == 0
     ${ask('cut', 'depth', 'ply', 'alpha', 'beta', ...knownArgs)} -> c
@@ -721,29 +739,48 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
     end
   end`)}
   raw var l: ${L}
-  0 -> l.n
-  ${ask('moves', 'l')}
-  int(l.n) -> n
-  if n == 0 then return ${ask('none', 'ply', ...(P.check ? ['checked'] : []))}
-  ${sorted ? `raw var s: i32[(LIST_SIZE + 15) / 16 * 16]
-  if how != MINIMAX
-    each i in 0 upto n
-      int(l.m[i]) -> m
-      ${P.order ? `${ask('order', 'm', 'ply')}` : '0'} -> s[i]
-      ${on('memory', 'if m == hint and hint != 0 then 1 << 30 -> s[i]')}
-    end
-  end` : ''}
+  ${sorted ? 'raw var s: i32[(LIST_SIZE + 15) / 16 * 16]' : ''}
+  ${P.possible ? `no -> early                          # the remembered move comes first. Often no others are needed
+  if how != MINIMAX and hint != 0 and not (pv == 1 and ply == 0 and ${id}_line > 1) then ${ask('possible', 'hint', 'ply')} -> early
+  1 -> n
+  if early
+    hint -> l.m[0]
+    0 -> s[0]
+  else
+    ${make_list}
+    if n == 0 then return ${ask('none', 'ply', ...(P.check ? ['checked'] : []))}
+  end` : `${make_list}
+  if n == 0 then return ${ask('none', 'ply', ...(P.check ? ['checked'] : []))}`}
   -${BIG} -> best
   0 -> best_move
-  each i in 0 upto n
+  ${on('drop_rest', 'no -> swept')}
+  ${P.possible ? `-1 -> i
+  while yes
+    1 ->+ i
+    if i >= n
+      if not early then stop
+      no -> early
+      ${make_list}
+      each j in 0 upto n               # it has been tried: put it where it would have been
+        if int(l.m[j]) == hint
+          l.m[0] -> l.m[j]
+          s[0] -> s[j]
+          hint -> l.m[0]
+          stop
+        end
+      end
+      if n <= 1 then stop
+    end` : P.drop_rest ? `-1 -> i                        # not "each": the list can get shorter on the way
+  while i + 1 < n
+    1 ->+ i` : 'each i in 0 upto n'}
     ${sorted ? `if how != MINIMAX
+      #~ picking the next move
       __highest(s, i, n) -> top
       l.m[top] -> hold
-      s[top] -> score
       l.m[i] -> l.m[top]
       s[i] -> s[top]
       hold -> l.m[i]
-      score -> s[i]
+      #~
     end` : ''}
     int(l.m[i]) -> m
     0 -> r
@@ -758,12 +795,30 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
       ${on('drop', `if i > 0 and not again
         if ${ask('drop', 'm', 'i', 'best', 'depth', 'ply', 'a', 'beta', ...knownArgs)}
           1 ->+ ${id}_cuts
+          ${on('drop_rest', `if not swept                  # throw away many at once, instead of one by one
+            ${ask('drop_rest', 'i', 'best', 'depth', 'ply', 'a', 'beta', ...knownArgs)} -> above
+            if above < ${BIG}
+              yes -> swept
+              #~ dropping the rest
+              i + 1 -> kept
+              each j in i + 1 upto n
+                l.m[j] -> l.m[kept]
+                s[j] -> s[kept]
+                (if s[j] > above then 0 else 1) ->+ kept
+              end
+              n - kept ->+ ${id}_cuts
+              kept -> n
+              #~
+            end
+          end`)}
           skip
         end
       end`)}
       ${on('reduce', `if i > 0 then max(min(${ask('reduce', 'm', 'i', 'depth', 'ply', 'a', 'beta', ...knownArgs)}, depth - 2), 0) -> r`)}
     end
+    #~ copying the position
     b -> next
+    #~
     ${id}__play[us, pv](next, m, ply)
     ${on('memory', `if how != MINIMAX then prefetch(${id}__tt[${id}__slot(next)])`)}
     0 -> v
@@ -803,6 +858,7 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
     best -> v
     if v > WIN then ply ->+ v
     if v < -WIN then ply ->- v
+    #~ writing to the hash table
     if best_move != 0 or ${id}__tt[at].key != key then best_move -> ${id}__tt[at].move
     key -> ${id}__tt[at].key
     v -> ${id}__tt[at].score
@@ -813,11 +869,13 @@ fn ${id}__walk[us: 0 to 1, how: int, pv: int](b: ${S}, alpha: int, beta: int, fu
 end
 `;
   const T = lex(src, line.file);
-  for (const t of T) t.line = line;
+  // "#~ name" starts a part with a name of its own, for "speed"
+  const names = []; src.split('\n').forEach((x, i) => { const m = /^\s*#~ ?(.*)/.exec(x); names[i + 1] = m ? m[1] && { ...line, part: m[1] } : names[i]; });
+  for (const t of T) t.line = names[t.line.n] || line;
   const swap = { LIST_SIZE: size, TT_SIZE: P.memory?.v[1], WIN: P.win?.v[0] };
   const fill = x => {
     if (Array.isArray(x)) return x.map(fill);
-    if (!x || typeof x !== 'object' || x === line) return x;
+    if (!x || typeof x !== 'object' || x.file) return x;
     if (x.k === 'name' && swap[x.id]) return swap[x.id];
     for (const k in x) x[k] = fill(x[k]);
     return x;
@@ -1191,8 +1249,10 @@ function compile(decls, opt = {}) {
   const broken = new Set();
   let names = [];
   const unknown = (id, line) => { if (broken.has(id)) { const e = new DriftError(''); e.silent = true; throw e; } fail(`Unknown name "${id}"${closest(id, [...names, ...consts.keys(), ...globals.keys(), ...fns.keys(), ...Object.keys(BUILTIN)])}`, line); };
+  // For "speed": tells the C compiler which line of Drift code this came from
+  const mark = l => opt.speed && l?.file && l.n ? `\n#line ${l.n} ${JSON.stringify(l.file + (l.part ? '~' + l.part : ''))}\n` : '';
   const body = (b, env) => { const e = { v: new Map(), up: env }; return b.map(s => {
-    try { return st(s, e); } catch (x) {
+    try { const c = st(s, e); return mark(s.line) + c; } catch (x) {
       if (s.k === 'set' && s.to.k === 'name' || s.k === 'var' || s.k === 'const') broken.add(s.id ?? s.to.id); // don't complain again about names this line would have made
       if (!(x.silent)) note(x);
       return '';
@@ -1362,7 +1422,9 @@ function compile(decls, opt = {}) {
       fn = i;
       const code = body(i.d.body, env);
       if (i.ret !== 'void' && !returns(i.d.body)) try { fail(`${i.d.id.split('__').pop()} can reach its end without returning a value`, i.d.line); } catch (e) { note(e); }
-      bodies.push(`${i.sig} {\n${code}\n}`);
+      NAMES.set(i.c, i.d.id);
+      const c = `${mark(i.d.line)}${i.sig} {\n${code}\n}`; let last = ''; // every line of C keeps the Drift line it came from
+      bodies.push(opt.speed ? c.split('\n').map(x => x.startsWith('#line') ? (last = x, '') : x && !x.startsWith('UNROLL') ? `${last}\n${x}` : x).join('\n') : c);
     }
   };
   empty();
@@ -1375,7 +1437,7 @@ function compile(decls, opt = {}) {
   empty();
   stopIfWrong();
   if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${main.c}();\n}`].join('\n');
-  return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ownBlock(owns), ...protos, ...bodies,
+  return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ownBlock(owns), ...protos, ...bodies, opt.speed ? `\n#line 1 "start"${require('./speed.js').sampler(opt.speed)}` : '',
     `int main(int argc, char **argv) {\ndr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\ndr_own_start();\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${init.join('\n')}\n${main.c}();\nreturn 0;\n}`].join('\n');
 }
 
@@ -1554,7 +1616,7 @@ function make(src, out, o, dir) {
   const arm = process.arch === 'arm64' && arch === 'native', x86 = arch === 'native' ? process.arch === 'x64' : /x86/.test(arch);
   if (windows && !out.endsWith('.exe')) out += '.exe';
   const flags = [...(o.check ? ['-O1', '-g', '-ftrivial-auto-var-init=pattern', ...(windows ? [] : ['-fsanitize=undefined', '-fno-sanitize-recover=undefined'])] : ['-O3', '-fomit-frame-pointer']),
-    ...(arch === 'none' ? [] : [`${arm ? '-mcpu' : '-march'}=${arch}`]), '-std=gnu11', '-fwrapv', '-w', ...(x86 && !o.check && o.simd ? ['-mprefer-vector-width=512'] : []),
+    ...(arch === 'none' ? [] : [`${arm ? '-mcpu' : '-march'}=${arch}`]), '-std=gnu11', '-fwrapv', '-w', ...(o.speed ? ['-g1', ...(windows ? ['-Wl,--image-base,0x140000000'] : ['-no-pie', '-lrt'])] : []), ...(x86 && !o.check && o.simd ? ['-mprefer-vector-width=512'] : []),
     // Windows gives functions a 16-byte aligned stack only, so aligned vector moves would crash there
     ...(windows ? ['-static', '-Wl,--stack,67108864', ...(clang ? [] : ['-Wa,-muse-unaligned-vector-move'])] : [])];
   const wasm = /wasm/.test(cc);
@@ -1579,6 +1641,7 @@ const USAGE = `Drift 2
   ${ME} build FILE [-o NAME]   make a program       --pgo "ARGS" train it   --check find mistakes
   ${ME} run FILE [ARGS]        make it and run it   --cc NAME   --arch NAME
   ${ME} c FILE                 print the C code
+  ${ME} speed FILE [ARGS]      show which lines take the most time
   ${ME} match A B              play two engines     --nodes 5000 | --ms 100   --games 400   --threads 2
       A and B are programs, or .drift files to build
   ${ME} tune FILE              improve every "tune" number by self-play   --minutes 10   --nodes 5000   --write${typeof host === 'undefined' ? `
@@ -1598,10 +1661,17 @@ async function cli([cmd, src, ...rest]) {
   const tidy = () => { for (const t of temps) try { fs.rmSync(t, { recursive: true, force: true }); } catch {} }; // Windows keeps a program that is still closing
   try {
   if (cmd === 'test' && typeof host === 'undefined') return require('./tests/run.js');
-  if (!src || !['build', 'run', 'c', 'match', 'tune'].includes(cmd)) { console.log(USAGE); process.exit(1); }
+  if (!src || !['build', 'run', 'c', 'match', 'tune', 'speed'].includes(cmd)) { console.log(USAGE); process.exit(1); }
   if (cmd === 'c') { FILE = path.basename(src); console.log(compile(load(src), o)); }
   if (cmd === 'build') build(src, out ?? path.basename(src, '.drift'), o);
   if (cmd === 'run') { const r = spawnSync(build(src, temp(), o), args, { stdio: 'inherit' }); tidy(); process.exit(r.status ?? 1); }
+  if (cmd === 'speed') {
+    if (process.platform === 'darwin') throw new DriftError("speed doesn't work on a Mac yet. Linux and Windows do");
+    const exe = temp(), seen = path.join(path.dirname(exe), 'seen.txt'), made = build(src, exe, { ...o, check: false, speed: seen });
+    const r = await require('./speed.js').run(src, made, args, seen, NAMES, SOURCES);
+    if (r.wrong) throw new DriftError(r.wrong);
+    console.log(r.text);
+  }
   if (cmd === 'match') {
     const ready = f => f.endsWith('.drift') ? build(f, temp(), o) : f;
     if (!args[0]) throw new DriftError('match needs two engines');
