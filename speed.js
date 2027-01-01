@@ -116,7 +116,9 @@ async function run(src, exe, args, file, names, sources) {
       if (!at[2]) add(lines, `${at[1]}:${at[3]}`); // the parts of a search are not lines anyone wrote
       add(fns, at[2] ? `${name.split(':')[0]}: ${at[2]}` : name); found = true; break;
     }
-    if (!found) add(fns, '(the system: memory, clock, printing)');
+    // clang gives some instructions no line: then at least the function is known
+    const own = l.filter((_, i) => i % 2 === 0).map(x => title(x.replace(/\.(constprop|isra|part|cold|lto_priv).*$/, ''), names)).find(Boolean);
+    if (!found) add(fns, own ?? '(the system: memory, clock, printing)');
   }
   const out = [], share = x => `${(x / total * 100).toFixed(1).padStart(5)}%`, top = (m, k) => [...m].sort((a, b) => b[1] - a[1]).slice(0, k).filter(x => x[1] / total >= 0.005);
   out.push(`Where the time goes in ${path.basename(src)}${args.length ? ' ' + args.join(' ') : ''}${engine ? ', thinking about 4 positions' : ''}: ${total} looks${runs > 1 ? ` in ${runs} runs` : ''}`, '', 'By function');

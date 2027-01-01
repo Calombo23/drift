@@ -989,12 +989,24 @@ function compile(decls, opt = {}) {
 
   // Array expressions stay lazy: at(i) gives element i, so whole formulas become one SIMD loop.
   const elem = (r, i) => r.at ? r.at(i) : isArr(r.t) ? { t: r.t.of, c: `${r.c}[${i}]`, shared: r.shared } : r;
+  // A single number in such a formula is worked out once, before the loop: in "a + a[0] -> a" it must not change halfway.
+  const hold = a => {
+    if (!isInt(a.t) || a.t === 'lit' || a.k !== undefined) return [a, ''];
+    const c = `h${++uid}`; return [{ t: a.t, c }, `const ${CT[a.t]} ${c} = ${rd(a).c}; `];
+  };
+  // Which list it is, is settled before the loop too: in "a -> t[next()]" next() must run once, not for every number
+  const settle = a => {
+    if (a.at || !isArr(a.t) || a.t.dims.length !== 1 || !CT[a.t.of] || isStruct(a.t.of) || !/\[[^\]]*[[({]/.test(a.c)) return [a, a.pre ?? ''];
+    const c = `h${++uid}`; return [{ ...a, c }, `${CT[a.t.of]} *${c} = (${CT[a.t.of]} *)${a.c}; `];
+  };
   const lift = (args, line, f) => {
     const arrs = args.filter(a => isArr(a.t));
     if (!arrs.length) return f(args);
+    let pre = '';
+    args = args.map(a => { const [b, p] = isArr(a.t) ? settle(a) : hold(a); pre += p; return b; });
     const n = arrs[0].t.dims[0];
     if (arrs.some(a => a.t.dims.length !== 1 || a.t.dims[0] !== n)) fail('Arrays in one formula need the same single size', line);
-    return { t: { of: f(args.map(a => elem(a, '0'))).t, dims: [n] }, at: i => f(args.map(a => elem(a, i))) };
+    return { t: { of: f(args.map(a => elem(a, '0'))).t, dims: [n] }, pre, at: i => f(args.map(a => elem(a, i))) };
   };
 
   const FOLD = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '&': (a, b) => a & b, '|': (a, b) => a | b, '^': (a, b) => a ^ b, '<<': (a, b) => a << b, '>>': (a, b) => a >> b,
@@ -1048,8 +1060,8 @@ function compile(decls, opt = {}) {
     abs: [1, (a, l) => lift(a, l, ([x]) => ({ t: promote(scalar(x, l).t), c: `__builtin_llabs(${rd(x).c})` }))],
     sum: [1, ([a], l) => {
       if (!isArr(a.t) || a.t.dims.length !== 1) fail('sum needs an array', l);
-      const t = promote(a.t.of), i = wide(`i${++uid}`);
-      return { t, c: `({ ${CT[t]} s${i} = 0;\nUNROLL\nfor (int ${i} = 0; ${i} < ${a.t.dims[0]}; ${i}++) s${i} += ${rd(elem(a, i)).c}; s${i}; })` };
+      const t = promote(a.t.of), i = wide(`i${++uid}`), [b, pre] = settle(a); a = b;
+      return { t, c: `({ ${pre}${CT[t]} s${i} = 0;\n${t === 'i32' && !opt.web ? 'WIDE_SUM' : 'UNROLL'}\nfor (int ${i} = 0; ${i} < ${a.t.dims[0]}; ${i}++) s${i} += ${rd(elem(a, i)).c}; s${i}; })` };
     }],
     clock_ms: [0, () => ({ t: 'i64', c: 'dr_ms()' })],
     read_line: [0, () => ({ t: 'text', c: 'dr_line()' })],
@@ -1225,11 +1237,13 @@ function compile(decls, opt = {}) {
       if (to.t.dims.length > 1) { if (op) fail('Update one row at a time', line);
         if (isInt(r.t) && isInt(to.t.of)) return `for (int ${i} = 0; ${i} < ${to.t.dims.reduce((a, b) => a * b)}; ${i}++) ((${CT[to.t.of]}*)${to.c})[${i}] = ${convert(r, to.t.of, line).c};`;
         convert(r, to.t, line); return `memcpy(${to.c}, ${r.c}, sizeof(${to.c}));`; }
+      const [b, p] = isArr(r.t) ? settle(r) : hold(r), [d, q] = settle(to), pre = p + q; r = b; to = d;
       const cur = elem(to, i), val = elem(r, i);
       if (isArr(r.t) && (r.t.dims.length !== 1 || r.t.dims[0] !== to.t.dims[0])) fail(`Sizes differ: ${tname(r.t)} into ${tname(to.t)}`, line);
       if (isStruct(to.t.of)) { convert(val, to.t.of, line); return `for (int ${i} = 0; ${i} < ${to.t.dims[0]}; ${i}++) ${cur.c} = ${val.c};`; }
       if (r.at) wide(i);
-      return `\nUNROLL\nfor (int ${i} = 0; ${i} < ${to.t.dims[0]}; ${i}++) ${put(cur, convert(op ? binop(op, cur, val, line) : val, to.t.of, line))}`;
+      const loop = `\nUNROLL\nfor (int ${i} = 0; ${i} < ${to.t.dims[0]}; ${i}++) ${put(cur, convert(op ? binop(op, cur, val, line) : val, to.t.of, line))}`;
+      return pre ? `{ ${pre}${loop} }` : loop;
     }
     if (isStruct(to.t) && to.shared) fail('Write shared structs one field at a time', line);
     if (to.shared && op && isInt(r.t)) { // a real atomic update, so threads never lose each other's changes
@@ -1424,7 +1438,7 @@ function compile(decls, opt = {}) {
       if (i.ret !== 'void' && !returns(i.d.body)) try { fail(`${i.d.id.split('__').pop()} can reach its end without returning a value`, i.d.line); } catch (e) { note(e); }
       NAMES.set(i.c, i.d.id);
       const c = `${mark(i.d.line)}${i.sig} {\n${code}\n}`; let last = ''; // every line of C keeps the Drift line it came from
-      bodies.push(opt.speed ? c.split('\n').map(x => x.startsWith('#line') ? (last = x, '') : x && !x.startsWith('UNROLL') ? `${last}\n${x}` : x).join('\n') : c);
+      bodies.push(opt.speed ? c.split('\n').map(x => x.startsWith('#line') ? (last = x, '') : x && !/^(UNROLL|WIDE_SUM)/.test(x) ? `${last}\n${x}` : x).join('\n') : c);
     }
   };
   empty();
@@ -1496,10 +1510,15 @@ const RUNTIME = `#define _GNU_SOURCE
 #define DR_BIG 2097152
 #endif
 #endif
+/* Whole lists at a time. Two lists are either the same one or completely apart, never half on top of each other. clang
+   can't know that: without being told, it goes one number at a time when a list is updated in place */
 #ifdef __clang__
-#define UNROLL
+#define UNROLL _Pragma("clang loop vectorize(assume_safety)")
+/* On its own, clang sums products of small numbers with only half of each wide instruction */
+#define WIDE_SUM _Pragma("clang loop vectorize(assume_safety) vectorize_width(32)")
 #else
 #define UNROLL _Pragma("GCC unroll 4")
+#define WIDE_SUM UNROLL
 #endif
 /* The first AMD Zen processors have PEXT, but a very slow one */
 #if defined(__BMI2__) && !defined(__znver1__) && !defined(__znver2__)

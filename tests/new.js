@@ -31,6 +31,14 @@ module.exports = ({ runs, wrong, main }) => {
   runs('both ways of finding sliding moves', 'use "ROOT/chess.drift"\n'.replace('ROOT', require('path').join(__dirname, '..')) + main('  0 -> wrong\n  0x9E3779B97F4A7C15 -> r: u64\n  each i in 0 upto 20000\n    r ^ r << 13 -> r\n    r ^ r >> 7 -> r\n    r ^ r << 17 -> r\n    bits(r) & bits(r >> 9 ^ r << 5) -> occ\n    i & 63 -> s\n    if rook(s, occ) != rook_slow(s, occ) or bishop(s, occ) != bishop_slow(s, occ) then 1 ->+ wrong\n  end\n  say(wrong)'), '0');
   wrong('missing library names the line', 'use "nowhere.drift"\n' + main('  say(1)'), /:1: Can't find "nowhere\.drift"/);
 
+  // Whole lists at once: everything on the right is worked out as it was before, and only once
+  const L = '  var a: int[64]\n  each i in 0 upto 64\n    i + 1 -> a[i]\n  end\n', N = 'var calls: int\nfn next(): int\n  1 ->+ calls\n  return calls\nend\n';
+  runs('a list plus its own first number', main(L + '  a + a[0] -> a\n  say(a[0], " ", a[1], " ", a[63])'), '2 3 65');
+  runs('one of its numbers added to a list', main(L + '  a[5] ->+ a\n  say(a[4], " ", a[5], " ", a[6], " ", a[63])'), '11 12 13 70');
+  runs('a list times its own number plus itself', main(L + '  a * a[2] + a -> a\n  say(a[1], " ", a[2], " ", a[3], " ", a[63])'), '8 12 16 256');
+  runs('filling a list asks once', N + main(L + '  next() -> a\n  a + next() -> a\n  say(a[0], " ", a[63], " ", calls)'), '3 3 2');
+  runs('choosing a row asks once', N + main('  var t: i16[4, 32]\n  each i in 0 upto 32\n    i -> t[0, i]\n  end\n  t[0] + 1 -> t[next()]\n  t[next() - 1] ->+ t[1]\n  sum(t[next() - 2]) -> s\n  say(s, " ", t[1, 31], " ", calls)'), '1056 64 3');
+  runs('a row updated in place many ways', main('  var t: i16[5, 48]\n  each i in 0 upto 48\n    i * 3 - 70 -> t[0, i]\n    i -> t[1, i]\n  end\n  each k in 0 upto 4\n    t[k] + t[0] - t[1] -> t[k]\n    t[k] + t[1] -> t[k + 1]\n  end\n  say(sum(t[0]), " ", sum(t[1]), " ", sum(t[4]), " ", t[4, 47])'), '-1080 -1080 -4320 380');
   // Search parts that only save time: the same tree, or nearly, with and without them
   const ROOT = require('path').join(__dirname, '..');
   const chess = (name, parts) => `search ${name}(b: Board)
