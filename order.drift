@@ -18,6 +18,7 @@
 use "chess.drift"
 
 table ORDER_VALUE[p: Piece]: int = [100, 320, 330, 500, 950, 0, 0]
+const ORDER_LOSING = -(1 << 23)         # order_score is below this for losing captures only
 own var order_killer: u16[128, 2]       # the last two quiet moves that refuted something, for each ply
 own var order_history: i32[Side, 64, 64] # how often each quiet move worked
 

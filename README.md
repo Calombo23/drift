@@ -21,13 +21,17 @@ GitHub builds these files in the open, with `.github/workflows/engine.yml`.
 
 ## Write your own
 
-[Download the latest release](https://github.com/Calombo23/drift/releases/latest) (**Source code (zip)**) and unzip it. You need Node.js and gcc or clang.
+**Windows:** download [Drift for Windows](https://github.com/Calombo23/drift/releases/latest/download/drift-language-windows.zip) (27 MB) and unzip it. There is nothing to install. Double-click **Start here** and type:
 
 ```
-node driftc.js test                                       check that everything works (about a minute)
-node driftc.js build engine.drift -o engine --pgo bench   build the engine, fastest
-./engine bench                                            measure its speed
+drift build engine.drift --pgo bench
 ```
+
+**Linux:** download [Drift for Linux](https://github.com/Calombo23/drift/releases/latest/download/drift-language-linux.zip) (2 MB) and unzip it. You need gcc, for example `sudo apt install gcc`. In the folder, run `chmod +x drift` once, then `./drift build engine.drift --pgo bench`.
+
+Either way you get a new file called `engine` a few seconds later. To start your own, copy `small.drift`, a complete small engine, and change it. Keep your files in the same folder.
+
+**Mac, or working on Drift itself:** clone this repository or download its code. You need Node.js and gcc or clang. Type `node driftc.js` wherever this page says `drift`, and `node driftc.js test` to check that everything works.
 
 Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En Croissant, to play against it.
 
@@ -35,9 +39,10 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 |---|---|
 | `build FILE -o NAME` | Makes a program |
 | `run FILE` | Makes it and runs it |
+| `speed FILE ARGS` | Runs it and shows which lines take the most time |
 | `match A B` | Plays two engines and says whether the difference is luck |
 | `tune FILE` | Improves every `tune` number by self-play |
-| `test` | Runs the test suite |
+| `test` | Runs the test suite (only with Node.js) |
 | `c FILE` | Prints the C code |
 
 | Option for `build` | What it does |
@@ -235,13 +240,15 @@ Optional parts make it stronger. `MINIMAX` ignores all of them except `check`, `
 | `cut` | Return a score to end this whole branch. Not asked on the main line | It can |
 | `pass` | Change `b` so that the turn is given up, and return `yes`. If the score is still too good, the branch ends (null move) | It can |
 | `drop m` | Return `yes` to skip this move | It can |
+| `drop_rest` | Runs after `drop` skips a move. Return an `order` number: every later move above it is skipped at once, without being picked first. Much quicker than dropping them one by one | It can |
+| `possible m` | Return `yes` if remembered move `m` can be played here. It is then tried before `moves` and `order` run, which often aren't needed any more. `no` is always safe. `chess.drift` has `is_possible` for this | Only which of two equal moves comes first |
 | `reduce m` | Return how many plies less to search this move. Surprises are searched again in full | It can |
 | `learn m` | Runs when move `refuter` ends a branch: once for it with `good` = yes, then for each move tried before it with `good` = no | No, helps `order` |
 | `begin` | Runs once in each thread before it starts; `thread` is its number | No |
 | `halt` | Return `yes` to stop the search. Asked regularly, by the main thread only | |
 | `report` | Runs after each finished depth; sees `score`, `move`, `nodes` and `ms` | No |
 
-What the parts can use besides `us`: `ply` (moves from the start) almost everywhere; `depth`, `alpha` and `beta` in `leaf`, `cut`, `pass`, `drop` and `reduce`; `nth` (0 is the first move) in `drop` and `reduce`; `best` in `drop`; `pv` (1 on the main line) in every part tied to a position. The list struct needs a field `n` and an array `m`.
+What the parts can use besides `us`: `ply` (moves from the start) almost everywhere; `depth`, `alpha` and `beta` in `leaf`, `cut`, `pass`, `drop`, `drop_rest` and `reduce`; `nth` (0 is the first move) in `drop`, `drop_rest` and `reduce`; `best` in `drop` and `drop_rest`; `pv` (1 on the main line) in every part tied to a position. The list struct needs a field `n` and an array `m`.
 
 ### Time limits and threads
 
@@ -259,10 +266,31 @@ This searches depth 1, 2, 3 and so on up to 60. It starts no new depth after 300
 
 `tictactoe.drift` is the smallest full example, `minimax.drift` compares the methods on chess, and `engine.drift` uses every part.
 
+## Where does the time go?
+
+```
+drift speed engine.drift
+```
+
+It runs the program, looks a thousand times a second at where it is, and shows which functions and lines take the most time. This is the start of its report for the engine:
+
+```
+By function
+ 19.3%  network_view: adding and subtracting rows
+ 17.0%  network_score
+  9.9%  think: reading the hash table
+  6.1%  think: picking the next move
+  5.5%  wins
+```
+
+A program that uses `uci.drift` is given four positions to think about. For anything else, or to measure something particular, add what it should do: `drift speed engine.drift bench`. Short programs run several times. The program is built as usual, so the numbers are for the real, fast version. It works on Linux and Windows.
+
+Measure, change one thing, measure again. That is how picking moves was found to take 13% of this engine's time, and why `drop_rest` exists.
+
 ## Is it better, or just lucky?
 
 ```
-node driftc.js match new.drift old.drift --threads 2 --games 2000
+drift match new.drift old.drift --threads 2 --games 2000
 ```
 
 `match` plays each random opening twice, once from each side, then reports the Elo difference and the range it probably lies in. It plays at least 200 games, then stops early once it is about 95% sure either that A is better or that A is not at least 5 Elo better. Any UCI engine works, not only Drift ones: give the program's name in place of a `.drift` file.
@@ -280,7 +308,7 @@ if static - (tune 85 in 30 to 180) * depth >= beta then return static
 A normal build treats it as plain 85. Without limits, `tune 85` may go from half to double. Then:
 
 ```
-node driftc.js tune engine.drift --minutes 60 --threads 2 --write
+drift tune engine.drift --minutes 60 --threads 2 --write
 ```
 
 Drift nudges all the numbers at random, plays the two versions against each other and leans towards the winner (a method called SPSA). At the end it plays the new numbers against the old ones, and `--write` changes your file only if the new ones look at least 90% likely to be better. Good tuning needs tens of thousands of games, so leave it running overnight. A `tune` number can't be used where a value must be known when compiling, such as a `const`.
@@ -312,7 +340,7 @@ It compares positions instead of trusting your move code, so it can't drift out 
 ### Training
 
 ```
-node driftc.js build selfplay.drift -o selfplay --pgo "1 40"
+drift build selfplay.drift -o selfplay --pgo "1 40"
 ./selfplay 1 30000 > games1.txt                 # number 1 is the seed: use a new one each time
 cc -O3 -march=native -ffast-math train.c -o train -lm -lpthread
 ./train net.bin 30 games1.txt
@@ -365,6 +393,7 @@ How it got stronger on 30 December 2026, each step measured with `match` at 5000
 | Network trained on 63 million positions (31 December) | +25 | +13 to +38 | 1480 |
 | Network 512 wide, trained on 81 million positions (31 December). On the clock, so its lower speed counts | +21 | +10 to +32 | 1300 |
 | Same moves, about 30% faster (1 January). On the clock | +50 | +32 to +68 | 362 |
+| Hopeless moves dropped all at once, and the remembered move tried before listing the others (1 January). On the clock | +26 | +12 to +41 | 700 |
 
 Tried and left out, because they didn't clearly help: scoring moves by the move before, reducing by history, and a deeper null move.
 

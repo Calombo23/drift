@@ -230,6 +230,41 @@ fn in_check[us: Side](b: Board): bool
   return attackers[1 - us](b, first(b.piece[KING] & b.side[us]), b.side[WHITE] | b.side[BLACK]) != 0
 end
 
+# Is m a legal move here? Much quicker than listing them all. It always says no to castling, en passant and
+# promotions: those are rare, and the list has them
+fn is_possible[us: Side](b: Board, m: int): bool
+  const them = 1 - us
+  const up = 8 - 16 * us
+  m & 63 -> src
+  m >> 6 & 63 -> dst
+  b.side[us] -> mine
+  mine | b.side[them] -> occ
+  if m >> 12 > DOUBLE or mine & bit(src) == 0 or mine & bit(dst) != 0 then return no
+  b.at[src] -> p
+  if p == KING then return m >> 12 == NORMAL and KING_AT[src] & bit(dst) != 0 and attackers[them](b, dst, occ ^ bit(src)) == 0
+  if p == PAWN
+    if dst >> 3 == (if us == WHITE then 7 else 0) then return no
+    if m >> 12 == DOUBLE
+      if src >> 3 != (if us == WHITE then 1 else 6) or dst != src + up * 2 or occ & (bit(src + up) | bit(dst)) != 0 then return no
+    else if PAWN_AT[us, src] & bit(dst) != 0
+      if occ & bit(dst) == 0 then return no
+    else if dst != src + up or occ & bit(dst) != 0
+      return no
+    end
+  else
+    if m >> 12 != NORMAL then return no
+    0 -> reach: bits
+    when p
+      is KNIGHT then KNIGHT_AT[src] -> reach
+      is BISHOP then bishop(src, occ) -> reach
+      is ROOK then rook(src, occ) -> reach
+      else bishop(src, occ) | rook(src, occ) -> reach
+    end
+    if reach & bit(dst) == 0 then return no
+  end
+  return attackers[them](b, first(b.piece[KING] & mine), occ ^ bit(src) | bit(dst)) & ~bit(dst) == 0
+end
+
 # All legal moves for `us`. The compiler makes a separate copy for each side and mode.
 fn gen[us: Side, mode: int](b: Board, var l: Moves)
   const them = 1 - us

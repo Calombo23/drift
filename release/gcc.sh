@@ -5,7 +5,7 @@ set -e
 kit=$(cd "$1" && pwd); mkdir -p "$2"; out=$(cd "$2" && pwd); t=$(mktemp -d)
 v=$(ls "$kit/lib/gcc/x86_64-w64-mingw32" | head -1)
 copy() { mkdir -p "$out/$(dirname "$1")"; cp "$kit/$1" "$out/$1"; }
-for f in bin/gcc.exe bin/as.exe bin/ld.exe $(cd "$kit" && find . -name cc1.exe -o -name collect2.exe -o -name lto-wrapper.exe -o -name 'libwinpthread*.dll'); do copy "$f"; done
+for f in bin/gcc.exe bin/as.exe bin/ld.exe bin/addr2line.exe $(cd "$kit" && find . -name cc1.exe -o -name collect2.exe -o -name lto-wrapper.exe -o -name 'libwinpthread*.dll'); do copy "$f"; done
 mkdir -p "$out/lib/gcc/x86_64-w64-mingw32/$v"
 cp -r "$kit/lib/gcc/x86_64-w64-mingw32/$v/include" "$out/lib/gcc/x86_64-w64-mingw32/$v/"; rm -rf "$out/lib/gcc/x86_64-w64-mingw32/$v/include/c++"
 for f in "$kit/lib/gcc/x86_64-w64-mingw32/$v"/*.o "$kit/lib/gcc/x86_64-w64-mingw32/$v"/libgc*.a; do cp "$f" "$out/lib/gcc/x86_64-w64-mingw32/$v/"; done

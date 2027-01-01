@@ -16,7 +16,10 @@ WINDOWS
 
 LINUX
   Install gcc first, for example: sudo apt install gcc
-  Then, in this folder:  ./drift build engine.drift
+  Then, in this folder:
+
+       chmod +x drift
+       ./drift build engine.drift
 
 WRITE YOUR OWN
   Start from small.drift, a complete engine in about 50 lines. Copy it, change

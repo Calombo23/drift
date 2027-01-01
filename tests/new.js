@@ -30,4 +30,74 @@ module.exports = ({ runs, wrong, main }) => {
   runs('unused copies are fine', E + 'fn f[us: Side, deep: bool](x: int): int = if deep then x + us else x\nfn g[n: int](): int = n\n' + main('  say(1)'), '1');
   runs('both ways of finding sliding moves', 'use "ROOT/chess.drift"\n'.replace('ROOT', require('path').join(__dirname, '..')) + main('  0 -> wrong\n  0x9E3779B97F4A7C15 -> r: u64\n  each i in 0 upto 20000\n    r ^ r << 13 -> r\n    r ^ r >> 7 -> r\n    r ^ r << 17 -> r\n    bits(r) & bits(r >> 9 ^ r << 5) -> occ\n    i & 63 -> s\n    if rook(s, occ) != rook_slow(s, occ) or bishop(s, occ) != bishop_slow(s, occ) then 1 ->+ wrong\n  end\n  say(wrong)'), '0');
   wrong('missing library names the line', 'use "nowhere.drift"\n' + main('  say(1)'), /:1: Can't find "nowhere\.drift"/);
+
+  // Search parts that only save time: the same tree, or nearly, with and without them
+  const ROOT = require('path').join(__dirname, '..');
+  const chess = (name, parts) => `search ${name}(b: Board)
+  ${parts.includes('memory') || parts.includes('possible') ? 'memory b.key, 1 << 16\n  win 90000' : ''}
+  moves l: Moves
+    gen[us, ALL](b, l)
+  end
+  play m
+    play[us](b, m)
+  end
+  none
+    return if in_check[us](b) then ply - 100000 else 0
+  end
+  leaf
+    0 -> s
+    each p in PAWN to QUEEN
+      (count(b.piece[p] & b.side[us]) - count(b.piece[p] & b.side[1 - us])) * WORTH_OF[p] ->+ s
+    end
+    return s
+  end
+  order m                               # every move gets a different number
+    return (if b.at[m >> 6 & 63] != NONE then 1 << 20 else 0) + m
+  end
+  ${parts.includes('possible') ? 'possible m\n    return is_possible[us](b, m)\n  end' : ''}
+  ${parts.includes('drop') ? 'drop m\n    return nth > 6 and b.at[m >> 6 & 63] == NONE\n  end' : ''}
+  ${parts.includes('rest') ? 'drop_rest\n    return -1\n  end' : ''}
+end
+`, two = (a, b, say) => `use "${ROOT}/chess.drift"\n${a}${b}` + main(`  var b: Board
+  0 -> same
+  each game in 0 upto 12
+    set_start(b)
+    each ply in 0 upto 6 + game * 5
+      var l: Moves
+      legal_moves(b, l)
+      if l.n > 0 then play[b.turn](b, int(l.m[int(random() % u64(l.n))]))
+    end
+    one[b.turn, PVS](b, 4) -> x
+    two[b.turn, PVS](b, 4) -> y
+    ${say}
+  end
+  say(same)`);
+  runs('drop_rest searches the same tree', two(chess('one', ['drop']), chess('two', ['drop', 'rest']), 'if x == y and one_nodes == two_nodes and one_cuts == two_cuts and one_move == two_move then 1 ->+ same'), '12');
+  runs('possible keeps the score', two(chess('one', ['memory']), chess('two', ['possible']), 'one_forget()\n    two_forget()\n    one_deepen[b.turn, PVS](b, 4, 100000, 100000, 1) -> v\n    two_deepen[b.turn, PVS](b, 4, 100000, 100000, 1) -> w\n    if v == w then 1 ->+ same'), '12');
+  runs('is_possible agrees with the list', `use "${ROOT}/chess.drift"\n` + main(`  0 -> wrong
+  0 -> seen
+  each game in 0 upto 30
+    var b: Board
+    set_start(b)
+    each ply in 0 upto 120
+      var l: Moves
+      legal_moves(b, l)
+      if l.n == 0 then stop
+      if ply % 11 == game % 11
+        var ok: bool[65536]
+        each i in 0 upto l.n
+          if l.m[i] >> 12 <= DOUBLE then yes -> ok[l.m[i]]
+        end
+        each m in 0 upto 65536
+          (if b.turn == WHITE then is_possible[WHITE](b, m) else is_possible[BLACK](b, m)) -> got
+          if got != ok[m] then 1 ->+ wrong
+          if got then 1 ->+ seen
+        end
+      end
+      play[b.turn](b, int(l.m[int(random() % u64(l.n))]))
+    end
+  end
+  say("{wrong} wrong, {seen > 5000}")`), '0 wrong, yes');
+  wrong('possible needs memory', `use "${ROOT}/chess.drift"\n` + chess('one', ['possible']).replace(/memory.*\n.*win.*/, '') + main('  say(1)'), /also needs "memory"/);
+  wrong('drop_rest needs drop', `use "${ROOT}/chess.drift"\n` + chess('one', ['rest']) + main('  say(1)'), /works together with "drop" and "order"/);
 };

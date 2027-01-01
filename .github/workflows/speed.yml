@@ -1,22 +1,21 @@
 name: Windows speed
 on: { push: { branches: [windows-speed] } }
 permissions: { contents: read }
-env: { GH_TOKEN: '${{ github.token }}' }
 jobs:
   kits:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 12
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: |
-          gh release view -R skeeto/w64devkit --json tagName,assets -q '.tagName, (.assets[]|.name+" "+(.size|tostring)+" "+(.digest//""))' | sed 's/^/KIT /'
-          gh release download -R skeeto/w64devkit -p '*x64*.exe' -O dk.exe; sha256sum dk.exe | sed 's/^/KIT /'; 7z x -y dk.exe -odk > /dev/null; find dk -maxdepth 2 | sed 's/^/KIT /'; find dk -iname '*copying*' -o -iname '*licen*' | head -20 | sed 's/^/KIT /'
-          git clone -q --depth 1 https://github.com/quickjs-ng/quickjs ../qjs
-          sh release/gcc.sh dk/w64devkit pack/gcc | sed 's/^/KIT /'
-          node release/kit.js ../qjs pack/drift.exe --cc "$(cygpath -m $PWD/dk/w64devkit/bin/gcc.exe)" 2>&1 | head -30 | sed 's/^/KIT /'
-          cp *.drift net.bin pack/; ls -l pack | sed 's/^/KIT /'; (cd pack; find gcc -size +500k -printf 'KIT %s %p\n' | sort -k2 -rn | head -14)
-          7z a -tzip -mx9 pack.zip pack > /dev/null; ls -l pack.zip | sed 's/^/KIT /'
-      - run: node tests/kit.js pack 2>&1 | sed 's/^/KIT /'
+          node -e "
+          const d=require('./driftc.js'),s=require('./speed.js');const fs=require('fs');
+          fs.writeFileSync('a.c',d.compileFile('small.drift',{speed:process.cwd()+'\\\\seen.txt'}));fs.writeFileSync('b.c',d.compileFile('small.drift',{}));"
+          for x in a b; do gcc -O2 -g1 -std=gnu11 -fwrapv -w -march=x86-64-v3 -static -Wl,--stack,67108864 -Wa,-muse-unaligned-vector-move $x.c -o $x.exe -lpthread; done; ls -l *.exe
+          t() { echo "KIT == $1: $2"; (printf "$2"; sleep 4; printf 'quit\n') | timeout 15 ./$1.exe 2>&1 | tail -3 | cut -c1-150 | sed 's/^/KIT /'; echo "KIT end ${PIPESTATUS[1]} $(wc -l < seen.txt 2>/dev/null)"; }
+          t b 'uci\n'; t a 'uci\n'; t a 'position startpos\ngo depth 5\n'; t b 'position startpos\ngo movetime 1500\n'; t a 'position startpos\ngo movetime 1500\n'; t a 'position startpos\ngo movetime 1500\nposition startpos moves e2e4\ngo movetime 1000\n'
+          timeout 60 node driftc.js speed small.drift 2>&1 | head -30 | sed 's/^/KIT /'; echo "KIT node ${PIPESTATUS[0]}"
+          timeout 60 node driftc.js speed engine.drift bench 2>&1 | head -30 | sed 's/^/KIT /'

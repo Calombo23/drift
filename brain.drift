@@ -53,6 +53,11 @@ fn quiesce[us: Side](b: Board, alpha: int, beta: int, ply: int): int
   return best
 end
 
+# Enough quiet moves tried, or too far behind for a quiet move to help
+fn is_late(nth: int, static: int, alpha: int, depth: int): bool
+  return nth > (tune 7 in 1 to 40) + depth * depth * 2 or static + (tune 34 in 0 to 300) + (tune 70 in 30 to 200) * depth <= alpha
+end
+
 search think(b: Board)
   memory b.key, SLOTS                   # remembers positions already searched
   win MATE - 500                        # scores above this are forced mates
@@ -97,12 +102,18 @@ search think(b: Board)
   order m
     return order_score(b, m, ply)
   end
+  possible m                            # try the remembered move before listing the others
+    return is_possible[us](b, m)
+  end
   drop m                                # late quiet moves with little hope
     if pv == 1 or checked or depth > 6 or best <= -MATE + 500 then return no
     if order_noisy(b, m) then return not wins(b, m, -(tune 89 in 30 to 250) * depth)
     if depth > 5 then return no
-    if nth > (tune 7 in 1 to 40) + depth * depth * 2 or static + (tune 34 in 0 to 300) + (tune 70 in 30 to 200) * depth <= alpha then return yes
+    if is_late(nth, static, alpha, depth) then return yes
     return not wins(b, m, -(tune 46 in 10 to 150) * depth)   # the slowest test, so it comes last
+  end
+  drop_rest                             # too many quiet moves: drop all others like it at once, but keep looking at captures
+    if depth <= 5 and is_late(nth, static, alpha, depth) then return ORDER_LOSING
   end
   reduce m
     return if checked then 0 else order_late(b, m, depth, nth, ply) - pv

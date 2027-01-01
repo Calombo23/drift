@@ -37,11 +37,16 @@ const engine = path.join(kit, WIN ? 'engine.exe' : 'engine');
 check('the engine runs', go(['bench'], { exe: engine }), /\d+ nodes in \d+ ms/); console.log('       ' + go(['bench'], { exe: engine }).trim());
 check('builds it with training', go(['build', 'engine.drift', '-o', 'trained', '--pgo', 'bench']), '[0]');
 check('both search the same', go(['bench'], { exe: path.join(kit, WIN ? 'trained.exe' : 'trained') }).split(' ')[0], go(['bench'], { exe: engine }).split(' ')[0]);
+const speed = go(['speed', 'engine.drift', 'bench']); console.log(speed.replace(/^/gm, '       '));
+check('speed shows functions', speed, /^Where the time goes in engine\.drift bench: \d+ looks[^]*By function\n +\d+\.\d%  [^]*network_score[^]*\[0\]$/);
+check('speed shows lines', speed, /By line\n( +\d+\.\d%  \w+\.drift:\d+ +\S.*\n){5}/);
+check('speed asks an engine to think', go(['speed', 'small.drift']), /small\.drift, thinking about 4 positions: \d{3}[^]*\[0\]$/);
 check('plays a match', go(['match', 'engine.drift', 'small.drift', '--games', '20', '--threads', '2', '--nodes', '1000']), /20 games: \d+ won[^]*\[0\]$/);
 check('says when an engine is no good', go(['match', engine, 'nothing']), /nothing can't be started[^]*\[1\]$/);
 put('tune_me.drift', fs.readFileSync(path.join(kit, 'engine.drift'), 'utf8'));
 check('tunes', go(['tune', 'tune_me.drift', '--minutes', '0.1', '--nodes', '500', '--games', '20']), /Tuning \d+ numbers[^]*games played[^]*\[0\]$/);
 check('leaves nothing behind in the temporary folder', fs.readdirSync(temp).join(' '), '');
+if (WIN) check('Start here works', spawnSync('cmd.exe', ['/d', '/c', 'Start here.cmd'], { cwd: kit, env: { ...env, ComSpec: path.join(PATH, 'cmd.exe') }, encoding: 'utf8', input: 'drift run hello.drift you\r\nexit\r\n', timeout: 60000 }).stdout, /drift build FILE[^]*Try this[^]*hello you 42/);
 if (WIN) { fs.renameSync(path.join(kit, 'gcc'), path.join(kit, 'gone')); check('says when there is no gcc', go(['build', 'hello.drift']), /Install gcc or clang first[^]*\[1\]$/); }
 try { fs.rmSync(home, { recursive: true, force: true }); } catch {}
 console.log(bad ? `${bad} of ${ok + bad} tests failed` : `All ${ok} tests passed`); process.exitCode = bad ? 1 : 0;
