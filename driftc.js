@@ -1635,10 +1635,11 @@ function make(src, out, o, dir) {
   const arm = process.arch === 'arm64' && arch === 'native', x86 = arch === 'native' ? process.arch === 'x64' : /x86/.test(arch);
   if (windows && !out.endsWith('.exe')) out += '.exe';
   const flags = [...(o.check ? ['-O1', '-g', '-ftrivial-auto-var-init=pattern', ...(windows ? [] : ['-fsanitize=undefined', '-fno-sanitize-recover=undefined'])] : ['-O3', '-fomit-frame-pointer']),
-    ...(arch === 'none' ? [] : [`${arm ? '-mcpu' : '-march'}=${arch}`]), '-std=gnu11', '-fwrapv', '-w', ...(o.speed ? ['-g1', ...(windows ? ['-Wl,--image-base,0x140000000'] : ['-no-pie', '-lrt'])] : []), ...(x86 && !o.check && o.simd ? ['-mprefer-vector-width=512'] : []),
+    ...(arch === 'none' ? [] : [`${arm ? '-mcpu' : '-march'}=${arch}`]), '-std=gnu11', '-fwrapv', '-w', ...(o.speed ? ['-g1', ...(windows ? ['-Wl,--image-base,0x140000000'] : ['-lrt'])] : []), ...(x86 && !o.check && o.simd ? ['-mprefer-vector-width=512'] : []),
     // Windows gives functions a 16-byte aligned stack only, so aligned vector moves would crash there
     ...(windows ? ['-static', '-Wl,--stack,67108864', ...(clang ? [] : ['-Wa,-muse-unaligned-vector-move'])] : [])];
-  const wasm = /wasm/.test(cc);
+  const wasm = /wasm/.test(cc), linux = process.platform === 'linux' && !windows && !wasm;
+  if (linux) flags.push('-no-pie', '-fno-pie'); // tables at fixed addresses are quicker to reach
   if (wasm) flags.push('-msimd128', '-s', '-Wl,-z,stack-size=8388608');
   const go = extra => { const r = spawnSync(exe, [...pre, ...flags, ...extra, c, '-o', out, ...(wasm ? [] : ['-lpthread'])], { encoding: 'utf8' }); if (r.status !== 0) throw new DriftError(r.stderr || `Can't run ${cc}`); };
   if (o.pgo !== undefined) {

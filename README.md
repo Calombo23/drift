@@ -368,7 +368,7 @@ Run `sh bench/run.sh` to repeat it. The C++ neural-net test needs AVX-512.
 
 **Without a fast PEXT instruction** (phones, ARM, older Intel and the first AMD Zen processors), sliding moves are found by multiplying with "magic" numbers instead. `fast_pext()` says which way the program was built, and the compiler keeps only that one. Turning PEXT off on the computer above, legal moves went from 362 to 905 million positions/s, and the engine ran 28% faster than before.
 
-Drift goes through the same compilers as C and C++, so it can match them but has no way to be reliably faster. Telling the C compiler which inputs never overlap, as Rust does, was tried and made no measurable difference, so it was left out.
+Drift goes through the same compilers as C and C++, so it can match them but has no way to be reliably faster. Telling the C compiler which inputs never overlap, as Rust does, was tried and made no measurable difference, so it was left out. So were 17 of gcc's own options. Asking it to put more functions inside each other made the engine 3 to 6% faster with gcc 13 and 14 on Linux, but did nothing for it on Windows, and slowed `minimax.drift` by 18% with gcc 14. Only one option stayed: on Linux, programs now sit at a fixed address, which makes counting legal moves 12 to 21% faster.
 
 ## The engine
 
