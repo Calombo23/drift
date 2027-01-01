@@ -4,20 +4,18 @@ permissions: { contents: read }
 jobs:
   kits:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: |
-          git show 18fdd2347f:speed.js > old_speed.js 2>/dev/null || git show origin/main:speed.js > old_speed.js
-          for v in old new; do [ $v = old ] && { cp speed.js new_speed.js; cp old_speed.js speed.js; } || cp new_speed.js speed.js
-          node -e "const d=require('./driftc.js');d.build('engine.drift','$v',{arch:'x86-64-v3',speed:process.cwd()+'\\\\$v.txt'})"; done; ls -l *.exe
-          cat > stress.js <<'X'
-          const {spawn}=require('child_process');
-          const go=(v,n)=>new Promise(done=>{ let left=n,live=0,hung=0,bad=0; const t=Date.now(); const next=()=>{ while(live<6&&left>0){ left--; live++; const p=spawn('./'+v+'.exe',['bench'],{stdio:'ignore'}); const k=setTimeout(()=>{hung++; p.kill();},15000); p.on('exit',c=>{clearTimeout(k); live--; if(c) bad++; next();}); } if(!live&&!left){ console.log('KIT',v,n,'runs',hung,'hung',((Date.now()-t)/1000).toFixed(0)+'s'); done(); } }; next(); });
-          (async()=>{ for(let k=0;k<2;k++){ await go('old',2000); await go('new',2000); } })();
+          git fetch -q --depth 1 origin main; git show FETCH_HEAD:driftc.js > old.js
+          for f in engine minimax; do node old.js build $f.drift -o o_$f --arch x86-64-v3; node driftc.js build $f.drift -o n_$f --arch x86-64-v3; done
+          node old.js build engine.drift -o op_engine --arch x86-64-v3 --pgo bench; node driftc.js build engine.drift -o np_engine --arch x86-64-v3 --pgo bench
+          cat > cmp.js <<'X'
+          const {spawnSync}=require('child_process');
+          for (const [s,a,n] of [[['o_engine','n_engine','op_engine','np_engine'],['bench'],60],[['o_minimax','n_minimax'],[],60]]) { const t={}; for(let k=0;k<n;k++) for(const e of k%2?s:[...s].reverse()){ const z=performance.now(); const o=String(spawnSync('./'+e+'.exe',a,{input:''}).stdout); const d=performance.now()-z, m=/ in (\d+) ms/.exec(o); (t[e]??=[]).push(m?+m[1]:d); } for(const e of s) t[e].sort((x,y)=>x-y); for(const e of s) console.log('KIT',e,'best',t[e][0].toFixed(1),'tenth',t[e][n/10].toFixed(1),'quarter',t[e][n/4].toFixed(1),'ms'); }
           X
-          node stress.js
+          node cmp.js
