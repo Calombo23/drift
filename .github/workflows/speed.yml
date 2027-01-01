@@ -4,7 +4,7 @@ permissions: { contents: read }
 jobs:
   kits:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 9
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -15,12 +15,12 @@ jobs:
           git fetch -q --depth 1 origin main; git worktree add -q ../old FETCH_HEAD; (cd ../old && node driftc.js build engine.drift -o old --arch x86-64-v3 && cp old.exe ../drift/)
           cat > t.js <<'X'
           const {spawn}=require('child_process');
-          const go=async(e,mb)=>{const p=spawn('./'+e+'.exe');let s='',w=null;p.stdout.on('data',d=>{s+=d;const m=w&&s.match(w[0]);if(m){const f=w[1];w=null;s='';f(performance.now());}});
+          const go=async(e,mb)=>{const p=spawn('./'+e+'.exe');let s='',w=null;p.stdout.on('data',d=>{s+=String(d).replace(/\r/g,'');const m=w&&s.match(w[0]);if(m){const f=w[1];w=null;s='';f(performance.now());}});
           const ask=(x,re)=>new Promise(f=>{const a=performance.now();w=[re,b=>f(b-a)];p.stdin.write(x+'\n');});
           await ask('uci',/uciok/);const r=await ask('setoption name Hash value '+mb+'\nucinewgame\nisready',/readyok/);const t=[];for(let i=0;i<3;i++)t.push(await ask('position startpos\ngo movetime 100',/bestmove.*\n/));
           const r2=await ask('ucinewgame\nisready',/readyok/);t.push(await ask('position startpos\ngo movetime 100',/bestmove.*\n/));p.stdin.write('quit\n');
           console.log('KIT',e,mb,'MB ready',r.toFixed(0),'ms, moves of 100 ms took',t.slice(0,3).map(x=>x.toFixed(0)).join(' '),'| new game ready',r2.toFixed(0),'then',t[3].toFixed(0));};
           (async()=>{for(const mb of [64,1024,4096])for(const e of ['old','new'])await go(e,mb);process.exit(0)})();
           X
-          node t.js
+          timeout 120 node t.js
           node driftc.js test | grep -v "^ok" | sed 's/^/KIT /'
