@@ -15,6 +15,7 @@
 #include "drift_js.h" /* made by kit.js: const unsigned char drift_js[], const size_t drift_js_size */
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #include <io.h>
 #include <fcntl.h>
 #include <direct.h>
@@ -182,7 +183,7 @@ typedef struct { int id;
 #define MOST 4096
 static Program *programs[MOST]; static int n_programs;
 
-static void tell(int id, char *text, size_t size, int code) {
+static void report_event(int id, char *text, size_t size, int code) {
   Event *e = malloc(sizeof *e); *e = (Event){ id, text, size, code, 0 };
   pthread_mutex_lock(&lock); if (!text) programs[id % MOST]->ended = true; *last_event = e; last_event = &e->next; pthread_cond_signal(&more); pthread_mutex_unlock(&lock);
 }
@@ -202,7 +203,7 @@ static wchar_t *one_line(char **l, int n) {
   char *s = malloc(room), *p = s;
   for (int i = 0; i < n; i++) {
     if (i) *p++ = ' ';
-    if (*l[i] && !strpbrk(l[i], " \t\n\"")) { p = stpcpy(p, l[i]); continue; }
+    if (*l[i] && !strpbrk(l[i], " \t\n\"")) { strcpy(p, l[i]); p += strlen(p); continue; }
     *p++ = '"';
     for (const char *q = l[i]; ; q++) {
       int slashes = 0; while (*q == '\\') { slashes++; q++; }
@@ -274,13 +275,13 @@ FN(h_run) {
 static void *listen_to(void *x) {
   Program *p = x; char b[65536]; int code = 0;
 #ifdef _WIN32
-  for (DWORD k; ReadFile(p->out, b, sizeof b, &k, 0) && k; ) { char *t = malloc(k); memcpy(t, b, k); tell(p->id, t, k, 0); }
+  for (DWORD k; ReadFile(p->out, b, sizeof b, &k, 0) && k; ) { char *t = malloc(k); memcpy(t, b, k); report_event(p->id, t, k, 0); }
   CloseHandle(p->out); WaitForSingleObject(p->process, INFINITE); DWORD k; GetExitCodeProcess(p->process, &k); code = (int)k;
 #else
-  for (ssize_t k; (k = read(p->out, b, sizeof b)) > 0 || (k < 0 && errno == EINTR); ) if (k > 0) { char *t = malloc(k); memcpy(t, b, k); tell(p->id, t, k, 0); }
+  for (ssize_t k; (k = read(p->out, b, sizeof b)) > 0 || (k < 0 && errno == EINTR); ) if (k > 0) { char *t = malloc(k); memcpy(t, b, k); report_event(p->id, t, k, 0); }
   close(p->out); int s = 0; while (waitpid(p->process, &s, 0) < 0 && errno == EINTR) {} code = ended_with(s);
 #endif
-  tell(p->id, 0, 0, code); return 0;
+  report_event(p->id, 0, 0, code); return 0;
 }
 /* start(list) -> its number, or -1 if it can't start. Runs side by side with us */
 FN(h_start) {
