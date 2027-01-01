@@ -6,6 +6,7 @@ use "brain.drift"
 fn bench()
   yes -> uci_quiet
   0 -> all: u64
+  forget()
   clock_ms() -> begin
   each i in 0 upto 5
     if i == 0 then set_start(uci_board)
@@ -27,10 +28,15 @@ fn main()
     return
   end
   uci_options(16384, 256, yes)
-  while uci_go("Drift 2")
-    think_memory(uci_hash)
-    if uci_new_game then forget()
-    start(uci_depth, uci_soft, uci_hard)
-    uci_answer(think_move)
+  while yes
+    when uci_next("Drift 2")
+      is UCI_SETUP                      # no clock is running: get the memory ready now
+        think_memory(uci_hash)
+        forget()
+      is UCI_THINK
+        start(uci_depth, uci_soft, uci_hard)
+        uci_answer(think_move)
+      is UCI_QUIT then return
+    end
   end
 end

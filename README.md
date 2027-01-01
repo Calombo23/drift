@@ -264,6 +264,8 @@ This searches depth 1, 2, 3 and so on up to 60. It starts no new depth after 300
 
 **Letting people choose.** `uci_options(4096, 50, yes)` before the `uci_go` loop shows these settings in chess apps: memory up to 4096 MB, up to 50 best moves, and thinking on the other player's time. The start of `uci.drift` shows how to use them, and `engine.drift` does.
 
+Preparing a lot of memory takes time: about a second for 4 GB. Do it while no clock is running. `uci_next` works like `uci_go`, but also says when that is: it returns `UCI_SETUP` before the first game and after a change, `UCI_THINK` when the app wants a move, and `UCI_QUIT` at the end. `engine.drift` uses it.
+
 `tictactoe.drift` is the smallest full example, `minimax.drift` compares the methods on chess, and `engine.drift` uses every part.
 
 ## Where does the time go?
