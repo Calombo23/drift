@@ -8,24 +8,26 @@ const CWasm = (() => {
   // ---------------------------------------------------------- types
   const int = (bits, signed, name) => ({ k: 'i', bits, signed, size: bits / 8, align: bits / 8, name });
   const I8 = int(8, true), I16 = int(16, true), I32 = int(32, true), I64 = int(64, true), U8 = int(8, false), U16 = int(16, false), U32 = int(32, false), U64 = int(64, false);
+  const F32 = { k: 'f', bits: 32, size: 4, align: 4 }, F64 = { k: 'f', bits: 64, size: 8, align: 8 };
   const BOOL = { ...U8, bool: true }, VOID = { k: 'v', size: 0, align: 1 };
   const ptr = to => ({ k: 'p', to, size: 4, align: 4 }), arr = (of, n) => ({ k: 'a', of, n, size: of.size * n, align: of.align }), TEXT = ptr(I8);
-  const wide = t => t.k === 'i' && t.bits === 64, VT = t => wide(t) ? 0x7e : 0x7f, inMem = t => t.k === 'a' || t.k === 's';
+  const wide = t => t.k === 'i' && t.bits === 64, VT = t => t.k === 'f' ? (t.bits === 64 ? 0x7c : 0x7d) : wide(t) ? 0x7e : 0x7f, inMem = t => t.k === 'a' || t.k === 's';
   const promote = t => t.k === 'i' && t.bits < 32 ? I32 : t;
-  const usual = (a, b) => { a = promote(a); b = promote(b); if (a.k !== 'i') return a; if (b.k !== 'i') return b; if (a.bits !== b.bits) return a.bits > b.bits ? a : b; return a.signed ? b : a; };
+  const usual = (a, b) => { a = promote(a); b = promote(b); if (a.k === 'f' || b.k === 'f') return a === F64 || b === F64 ? F64 : F32; if (a.k !== 'i') return a; if (b.k !== 'i') return b; if (a.bits !== b.bits) return a.bits > b.bits ? a : b; return a.signed ? b : a; };
   const same = (a, b) => a === b || (a.k === 'i' && b.k === 'i' && a.bits === b.bits && a.signed === b.signed && !a.bool === !b.bool);
 
   // ---------------------------------------------------------- tokens
   function lex(src) {
-    const T = [], re = /\s+|\/\*[^]*?\*\/|("(?:\\.|[^"\\])*")|(0x[0-9a-fA-F]+|\d+)([uUlL]*)|([A-Za-z_]\w*)|(<<=|>>=|\+\+|--|&&|\|\||<<|>>|<=|>=|==|!=|\+=|-=|\*=|&=|\|=|\^=|[-+*\/%&|^~!<>=?:;,.(){}\[\]])/y;
+    const T = [], re = /\s+|\/\*[^]*?\*\/|("(?:\\.|[^"\\])*")|(\d+(?:\.\d+(?:e[+-]?\d+)?|e[+-]?\d+)f?)|(0x[0-9a-fA-F]+|\d+)([uUlL]*)|([A-Za-z_]\w*)|(<<=|>>=|\+\+|--|&&|\|\||<<|>>|<=|>=|==|!=|\+=|-=|\*=|&=|\|=|\^=|[-+*\/%&|^~!<>=?:;,.(){}\[\]])/y;
     let m;
     while (re.lastIndex < src.length) {
       const at = re.lastIndex; m = re.exec(src);
       if (!m) bad(`can't read: ${src.slice(at, at + 30)}`);
       if (m[1]) T.push({ t: 's', v: JSON.parse(m[1]) });
-      else if (m[2]) T.push({ t: 'n', v: BigInt(m[2]), hex: m[2][1] === 'x', suf: m[3].toUpperCase() });
-      else if (m[4]) T.push({ t: 'w', v: m[4] });
-      else if (m[5]) T.push({ t: 'o', v: m[5], tight: /\S/.test(src[re.lastIndex] ?? ' ') });
+      else if (m[2]) T.push({ t: 'f', v: parseFloat(m[2]), small: m[2].endsWith('f') });
+      else if (m[3]) T.push({ t: 'n', v: BigInt(m[3]), hex: m[3][1] === 'x', suf: m[4].toUpperCase() });
+      else if (m[5]) T.push({ t: 'w', v: m[5] });
+      else if (m[6]) T.push({ t: 'o', v: m[6], tight: /\S/.test(src[re.lastIndex] ?? ' ') });
     }
     T.push({ t: 'e', v: '' });
     return T;
@@ -38,7 +40,11 @@ const CWasm = (() => {
   const vec = l => [...uleb(l.length), ...l.flat()];
 
   const HOST = { text: [[TEXT], VOID], num: [[I64], VOID], unum: [[U64], VOID], hex: [[U64], VOID], chr: [[I32], VOID], dr_ms: [[], I64], dr_line: [[], TEXT], dr_word: [[TEXT, I32], TEXT], dr_arg: [[I32], TEXT],
-    strcmp: [[TEXT, TEXT], I32], atoll: [[TEXT], I64], dr_ready: [[], BOOL], is_eof: [[], BOOL], die: [[], VOID], outside: [[I64, I64, TEXT, I32], VOID] };
+    strcmp: [[TEXT, TEXT], I32], atoll: [[TEXT], I64], dr_ready: [[], BOOL], is_eof: [[], BOOL], die: [[], VOID], dr_most: [[I64], I64],
+    dr_new: [[I64, I32], ptr(VOID)], text_open: [[], VOID], text_close: [[], TEXT], dr_char: [[TEXT, I64], I32], dr_length: [[TEXT], I32], dr_part: [[TEXT, I64, I64], TEXT], dr_find: [[TEXT, TEXT, I64], I32], dr_letter: [[I64], TEXT],
+    dr_dec: [[F64], TEXT], dr_dec32: [[F32], TEXT], dr_digits: [[F64, I64], TEXT], dr_number: [[TEXT], F64], round: [[F64], F64], exp: [[F64], F64], log: [[F64], F64], sin: [[F64], F64], cos: [[F64], F64], pow: [[F64, F64], F64],
+    dr_open: [[TEXT, I32], I32], dr_file_line: [[I64, TEXT, I32], TEXT], dr_file_more: [[I64, TEXT, I32], BOOL], dr_get: [[I64, TEXT, I32, ptr(VOID), I64], I64], dr_put: [[I64, TEXT, I32, ptr(VOID), I64], BOOL], dr_put_text: [[I64, TEXT, I32, TEXT], VOID], dr_close: [[I64, TEXT, I32], BOOL],
+    dr_file_size: [[TEXT], I64], dr_read_file: [[TEXT], TEXT], dr_write_file: [[TEXT, TEXT], BOOL], outside: [[I64, I64, TEXT, I32], VOID] };
   const PRELUDE = `
 static uint64_t dr_pext(uint64_t a, uint64_t m) { uint64_t r = 0; for (uint64_t b = 1; m; b <<= 1, m &= m - 1) if (a & m & (0 - m)) r |= b; return r; }
 static uint64_t dr_pdep(uint64_t a, uint64_t m) { uint64_t r = 0; for (uint64_t b = 1; m; b <<= 1, m &= m - 1) if (a & b) r |= m & (0 - m); return r; }
@@ -46,6 +52,8 @@ static uint64_t dr_mulhi(uint64_t a, uint64_t b) { uint64_t al = a & 0xffffffffU
 static uint64_t __builtin_bswap64(uint64_t x) { x = (x & 0x00ff00ff00ff00ffULL) << 8 | ((x >> 8) & 0x00ff00ff00ff00ffULL); x = (x & 0x0000ffff0000ffffULL) << 16 | ((x >> 16) & 0x0000ffff0000ffffULL); return x << 32 | x >> 32; }
 static int64_t __builtin_llabs(int64_t x) { return (x ^ (x >> 63)) - (x >> 63); }
 static int64_t dr_at(int64_t i, int64_t n, const char *f, int32_t l) { if (i < 0 || i >= n) { outside(i, n, f, l); } return i; }
+static int64_t dr_more(int64_t n) { if (n < 8) { return 8; } return dr_most(n + n / 2); }
+static double dr_cut(double x, double lo, double hi) { if (x != x) { return 0.0; } if (x < lo) { return lo; } if (x > hi) { return hi; } return x; }
 static void dr_lost(void) { text("A value in [ ] is outside its range"); chr(10); die(); }
 static const char * dr_name(const char *const *l, int32_t n, int32_t i) { if (i < n) { return l[i]; } return "?"; }
 static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top = i; for (int32_t j = i + 1; j < n; j++) { if (s[j] > s[top]) { top = j; } } return top; }
@@ -59,10 +67,10 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     const string = s => { if (!strings.has(s)) { const b = [...new TextEncoder().encode(s), 0], a = place(b.length, 1); segs.push([a, b]); strings.set(s, a); } return strings.get(s); };
     for (const [n, [ps, ret]] of Object.entries(HOST)) funcs.set(n, { name: n, id: funcs.size, ps: ps.map(t => ({ t })), ret, host: true });
     for (const t of [['int32_t', I32], ['int64_t', I64]]) void t;
-    const NAMED = { int8_t: I8, int16_t: I16, int32_t: I32, int64_t: I64, uint8_t: U8, uint16_t: U16, uint32_t: U32, uint64_t: U64, bool: BOOL, char: I8, int: I32, void: VOID };
+    const NAMED = { int8_t: I8, int16_t: I16, int32_t: I32, int64_t: I64, uint8_t: U8, uint16_t: U16, uint32_t: U32, uint64_t: U64, bool: BOOL, char: I8, int: I32, void: VOID, float: F32, double: F64 };
 
     // ---- parser helpers
-    const is = (v, n = 0) => T[p + n].v === v && T[p + n].t !== 's' && T[p + n].t !== 'n';
+    const is = (v, n = 0) => T[p + n].v === v && T[p + n].t !== 's' && T[p + n].t !== 'n' && T[p + n].t !== 'f';
     const take = v => is(v) ? (p++, true) : false;
     const need = v => take(v) || bad(`expected ${v}, found ${T.slice(p, p + 6).map(t => t.v).join(' ')}`);
     const word = () => T[p].t === 'w' ? T[p++].v : bad(`expected a name, found ${T.slice(p, p + 6).map(t => t.v).join(' ')}`);
@@ -79,8 +87,10 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     let scope, F;
     const find = n => { for (let s = scope; s; s = s.up) if (s.v.has(n)) return s.v.get(n); return globals.get(n); };
     const num = (v, t) => ({ op: 'num', v: t.signed ? BigInt.asIntN(t.bits, v) : BigInt.asUintN(t.bits, v), t });
+    const real = (v, t) => ({ op: 'real', v: t === F32 ? Math.fround(v) : v, t });
     const cast = (e, t) => {
       if (t.k === 'v' || same(e.t, t)) return e;
+      if (t.k === 'f') { if (e.op === 'num') return real(Number(e.v), t); if (e.op === 'real') return real(e.v, t); }
       if (e.op === 'num' && t.k === 'i') return t.bool ? num(e.v ? 1n : 0n, t) : num(e.v, t);
       return { op: 'cast', e, t };
     };
@@ -121,7 +131,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     function unary() {
       const o = T[p];
       if (o.t === 'o') {
-        if (o.v === '-') { p++; const e = unary(), t = promote(e.t); return e.op === 'num' ? num(-e.v, t) : bin('-', num(0n, t), e); }
+        if (o.v === '-') { p++; const e = unary(), t = promote(e.t); if (t.k === 'f') return e.op === 'real' ? real(-e.v, t) : { op: 'neg', e, t }; return e.op === 'num' ? num(-e.v, t) : bin('-', num(0n, t), e); }
         if (o.v === '~') { p++; const e = unary(); return bin('^', e, num(-1n, promote(e.t))); }
         if (o.v === '!') { p++; return { op: 'not', e: logic(unary()), t: I32 }; }
         if (o.v === '&') { p++; const e = unary(); if (e.op === 'deref') return e.e; if (!lv(e)) bad('& needs a stored value'); return { op: 'addr', e, t: ptr(e.t) }; }
@@ -141,7 +151,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     let nested = 0;
     function simple(w) {
       if (w.simple !== undefined) return w.simple;
-      let d = 0, i = w.p, returns = 0, last = false, loops = false; const { T } = w, plain = new Set(w.names.filter((_, k) => w.f.ps[k].t.k === 'i'));
+      let d = 0, i = w.p, returns = 0, last = false, loops = false; const { T } = w, plain = new Set(w.names.filter((_, k) => w.f.ps[k].t.k === 'i' || w.f.ps[k].t.k === 'f'));
       w.simple = false;
       if (w.f.ret.k === 's') return false;
       for (; ; i++) {
@@ -169,13 +179,14 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       return { op: 'block', l, val, t: w.f.ret };
     }
     const callF = (n, args) => { const f = funcs.get(n) ?? bad(`unknown function ${n}`), w = bodyOf.get(n);
-      args = args.map((a, i) => f.ps[i].t.k === 'i' ? cast(a, f.ps[i].t) : a);
+      args = args.map((a, i) => f.ps[i].t.k === 'i' || f.ps[i].t.k === 'f' ? cast(a, f.ps[i].t) : a);
       if (w && F && F.f.name !== 'f_main' && F.f.name !== 'dr_main' && nested < DEEP && simple(w)) return inline(w, args);
       return { op: 'call', f, args, t: f.ret }; };
     const SEQ = l => ({ op: 'seq', l, t: VOID });
     function primary() {
       const o = T[p++];
       if (o.t === 'n') { const big = o.suf.includes('U') ? U64 : o.suf ? I64 : o.v < 2n ** 31n ? I32 : I64; return num(o.v, big); }
+      if (o.t === 'f') return real(o.v, o.small ? F32 : F64);
       if (o.t === 's') return { op: 'num', v: BigInt(string(o.v)), t: TEXT };
       if (o.v === '(') {
         if (take('{')) { // ({ statements; value; })
@@ -189,10 +200,13 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       if (o.v === 'sizeof') { need('('); const t = isType() ? base() : comma().t; need(')'); return num(BigInt(t.size), I32); }
       if (!is('(')) { if (o.v === 'dr_eof') return callF('is_eof', []); if (o.v === 'DR_FLUSH') return SEQ([]); if (o.v === 'DR_FAST_PEXT') return num(0n, I32); const v = find(o.v); if (v) return { op: 'var', v, t: v.t }; if (funcs.has(o.v)) return { op: 'fn', f: funcs.get(o.v), t: VOID }; return bad(`unknown name ${o.v}`); }
       need('('); const n = o.v;
-      if (n === 'printf') {
-        const parts = T[p++].v, args = []; while (take(',')) args.push(assign()); need(')');
+      if (n === 'printf' || n === 'dr_make') {
+        const parts = T[p++].v, pre = []; let args = []; while (take(',')) args.push(assign()); need(')');
+        // For new text the parts are worked out before it is begun: they may print, or make text themselves
+        if (n === 'dr_make') args = args.map(a => { const v = { t: a.t, name: 'part', loc: F.local(a.t) }; pre.push({ s: 'expr', e: { op: 'set', a: { op: 'var', v, t: v.t }, b: a, t: VOID } }); return { op: 'var', v, t: v.t }; });
         const l = []; let i = 0;
         for (const x of parts.split(/(%s|%016llx|%llu|%lld)/)) if (x[0] === '%') l.push(callF({ '%s': 'text', '%016llx': 'hex', '%llu': 'unum', '%lld': 'num' }[x], [args[i++]])); else if (x) l.push(callF('text', [{ op: 'num', v: BigInt(string(x)), t: TEXT }]));
+        if (n === 'dr_make') return { op: 'block', l: [...pre, { s: 'expr', e: SEQ([callF('text_open', []), ...l]) }], val: callF('text_close', []), t: TEXT };
         return SEQ(l);
       }
       const args = []; while (!take(')')) { args.push(assign()); take(','); }
@@ -211,6 +225,10 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       if (n === 'putchar') return callF('chr', args);
       if (n === 'memcpy') return { op: 'copy', a: args[0], b: args[1], n: Number(args[2].v), t: VOID };
       if (n === 'memset') return { op: 'clear', a: args[0], n: Number(args[2].v), t: VOID }; // Drift only ever fills with zeros
+      if (n === 'dr_move') return { op: 'move', a: args[0], b: args[1], n: cast(args[2], I32), t: VOID };
+      if (n === 'dr_zero') return { op: 'wipe', a: args[0], n: cast(args[1], I32), t: VOID };
+      if (n === 'dr_i64' || n === 'dr_u64') return cast(cast(args[0], F64), n === 'dr_i64' ? I64 : U64);
+      if (['sqrt', 'floor', 'ceil', 'fabs', 'fabsf'].includes(n)) { const t = n === 'fabsf' ? F32 : F64; return { op: 'math', c: { sqrt: 0x9f, floor: 0x9c, ceil: 0x9b, fabs: 0x99, fabsf: 0x8b }[n], e: cast(args[0], t), t }; }
       if (n === 'dr_parallel') return { op: 'par', n: cast(args[0], I32), f: args[1].f, t: VOID };
       return callF(n, args);
     }
@@ -241,7 +259,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
         const c = is(';') ? null : logic(comma()); need(';'); const step = is(')') ? null : comma(); need(')');
         const body = stmt(); scope = scope.up; return { s: 'loop', init, c, step, body };
       }
-      if (take('return')) { const e = is(';') ? null : comma(); need(';'); return { s: 'return', e: e && F.f.ret.k === 'i' ? cast(e, F.f.ret) : e }; }
+      if (take('return')) { const e = is(';') ? null : comma(); need(';'); return { s: 'return', e: e && (F.f.ret.k === 'i' || F.f.ret.k === 'f') ? cast(e, F.f.ret) : e }; }
       if (take('break')) { need(';'); return { s: 'break' }; }
       if (take('continue')) { need(';'); return { s: 'continue' }; }
       if (take('switch')) {
@@ -256,11 +274,12 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     // ---------------------------------------------------------- code
     let out, depth, breaks, sees;
     const op = (...b) => out.push(...b), LL = { get: i => op(0x20, ...uleb(i)), set: i => op(0x21, ...uleb(i)) };
+    const kreal = (v, t) => { const d = new DataView(new ArrayBuffer(8)); if (t === F32) d.setFloat32(0, v, true); else d.setFloat64(0, v, true); op(t === F32 ? 0x43 : 0x44, ...new Uint8Array(d.buffer, 0, t.size)); };
     const k32 = v => op(0x41, ...sleb(BigInt.asIntN(32, BigInt(v)))), k64 = v => op(0x42, ...sleb(BigInt.asIntN(64, BigInt(v))));
     const mem = (c, at, align) => op(c, align, ...uleb(at)), simd = (...b) => op(0xfd, ...b);
     const AL = { 1: 0, 2: 1, 4: 2, 8: 3 };
-    const loadOp = t => t.size === 8 ? 0x29 : t.size === 4 ? 0x28 : t.size === 2 ? (t.signed ? 0x2e : 0x2f) : (t.signed ? 0x2c : 0x2d);
-    const storeOp = t => t.size === 8 ? 0x37 : t.size === 4 ? 0x36 : t.size === 2 ? 0x3b : 0x3a;
+    const loadOp = t => t.k === 'f' ? (t.size === 8 ? 0x2b : 0x2a) : t.size === 8 ? 0x29 : t.size === 4 ? 0x28 : t.size === 2 ? (t.signed ? 0x2e : 0x2f) : (t.signed ? 0x2c : 0x2d);
+    const storeOp = t => t.k === 'f' ? (t.size === 8 ? 0x39 : 0x38) : t.size === 8 ? 0x37 : t.size === 4 ? 0x36 : t.size === 2 ? 0x3b : 0x3a;
     // Puts an address on the stack and returns a fixed offset to add to it
     function addr(e) {
       switch (e.op) {
@@ -301,11 +320,18 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       const t = e.t, w = wide(t) ? 1 : 0;
       switch (e.op) {
         case 'num': return w ? k64(e.v) : k32(e.v);
+        case 'real': return kreal(e.v, t);
+        case 'neg': gen(e.e); return op(t === F64 ? 0x9a : 0x8c);
+        case 'math': gen(e.e); return op(e.c);
+        case 'move': gen(e.a); gen(e.b); gen(e.n); return op(0xfc, 10, 0, 0);
+        case 'wipe': gen(e.a); k32(0); gen(e.n); return op(0xfc, 11, 0);
         case 'var': if (e.v.loc !== undefined) return LL.get(e.v.loc); // falls through
         case 'index': case 'field': case 'deref': { if (inMem(t)) return flat(e); const o = addr(e); return mem(t.k === 'p' ? 0x28 : loadOp(t), o, AL[t.size]); }
         case 'addr': return flat(e.e);
         case 'cast': {
           const f = e.e.t; gen(e.e);
+          if (t.k === 'f') { if (f.k === 'f') return op(t === F64 ? 0xbb : 0xb6); return op((t === F64 ? 0xb7 : 0xb2) + (wide(f) ? 2 : 0) + (f.signed ? 0 : 1)); }
+          if (f.k === 'f') { op(0xfc, (wide(t) ? 4 : 0) + (f === F64 ? 2 : 0) + (t.signed ? 0 : 1)); if (!wide(t)) norm(t); return; }
           if (t.bool) { if (isTest(e.e)) return; k32(0); if (wide(f)) { out.splice(out.length - 2, 2); k64(0); op(0x52); } else op(0x47); return; }
           if (wide(t)) { if (!wide(f)) op(f.signed ? 0xac : 0xad); return; }
           if (wide(f)) op(0xa7);
@@ -318,11 +344,13 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
         case 'pick': test(e.c); op(0x04, VT(t)); depth++; gen(e.a); op(0x05); gen(e.b); depth--; op(0x0b); return;
         case 'cmp': {
           const u = e.a.t, W = wide(u), s = u.k === 'i' && u.signed; gen(e.a); gen(e.b);
+          if (u.k === 'f') return op((u === F64 ? 0x61 : 0x5b) + ['==', '!=', '<', '>', '<=', '>='].indexOf(e.c));
           const i = { '==': 0, '!=': 1, '<': s ? 2 : 3, '>': s ? 4 : 5, '<=': s ? 6 : 7, '>=': s ? 8 : 9 }[e.c]; return op((W ? 0x51 : 0x46) + i);
         }
         case 'bin': {
           if (e.c === '^' && e.a.op === 'num' && e.a.v === 0n) return gen(e.b);
           gen(e.a); gen(e.b);
+          if (t.k === 'f') return op((t === F64 ? 0xa0 : 0x92) + '+-*/'.indexOf(e.c));
           if (e.c === '>>') return op(t.signed ? (w ? 0x87 : 0x75) : (w ? 0x88 : 0x76));
           if (e.c === '/') return op((w ? 0x7f : 0x6d) + (t.signed ? 0 : 1)); if (e.c === '%') return op((w ? 0x81 : 0x6f) + (t.signed ? 0 : 1));
           return op(BIN[e.c][w]);
@@ -330,6 +358,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
         case 'un64': gen(e.e); return op(e.c, 0xa7);
         case 'minmax': {
           const a = F.local(t), b = F.local(t); gen(e.a); LL.set(a); gen(e.b); LL.set(b); LL.get(a); LL.get(b); LL.get(a); LL.get(b);
+          if (t.k === 'f') return op((t === F64 ? 0x63 : 0x5d) + (e.min ? 0 : 1), 0x1b);
           const s = t.signed; op((w ? 0x51 : 0x46) + (e.min ? (s ? 2 : 3) : (s ? 4 : 5)), 0x1b); return;
         }
         case 'set': {
@@ -384,8 +413,8 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       before = [];
       let body, total = null;
       if (e.a.op === 'index' && i16(e.a.t) && e.a.i.op === 'var' && e.a.i.v === v && !uses(e.a.e, v)) { const r = v16(e.b, v); if (!r) return false; const b = fromBase(e.a); body = () => { atStep(b, v); r(); simd(11, 1, ...uleb(lane)); }; }
-      else if (e.a.op === 'var' && e.a.v.loc !== undefined && e.a.t.bits === 32 && e.b.op === 'bin' && e.b.c === '+' && e.b.a.op === 'var' && e.b.a.v === e.a.v) {
-        let x = e.b.b; while (x.op === 'cast' && x.t.bits === 32 && x.e.t.bits === 32) x = x.e;
+      else if (e.a.op === 'var' && e.a.v.loc !== undefined && e.a.t.k === 'i' && e.a.t.bits === 32 && e.b.op === 'bin' && e.b.c === '+' && e.b.a.op === 'var' && e.b.a.v === e.a.v) {
+        let x = e.b.b; while (x.op === 'cast' && x.t.bits === 32 && x.e.t.k === 'i' && x.e.t.bits === 32) x = x.e;
         total = F.local('v');
         if (x.op === 'bin' && x.c === '*' && exact(x.a) && exact(x.b)) { const p1 = v16(x.a, v), p2 = v16(x.b, v); if (!p1 || !p2) return false; body = () => { p1(); p2(); simd(0xba, 1); LL.get(total); simd(0xae, 1); LL.set(total); }; }
         else if (exact(x)) { const p1 = v16(x, v); if (!p1) return false; body = () => { p1(); simd(0x7e); LL.get(total); simd(0xae, 1); LL.set(total); }; }
@@ -413,7 +442,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       switch (s.s) {
         case 'list': for (const x of s.l) code(x); return;
         case 'expr': return drop(s.e);
-        case 'zero': if (!inMem(s.v.t)) { wide(s.v.t) ? k64(0) : k32(0); return LL.set(s.v.loc); } LL.get(F.fp); k32(s.v.at); op(0x6a); k32(0); k32(s.v.t.size); return op(0xfc, 11, 0);
+        case 'zero': if (!inMem(s.v.t)) { s.v.t.k === 'f' ? kreal(0, s.v.t) : wide(s.v.t) ? k64(0) : k32(0); return LL.set(s.v.loc); } LL.get(F.fp); k32(s.v.at); op(0x6a); k32(0); k32(s.v.t.size); return op(0xfc, 11, 0);
         case 'if': test(s.c); op(0x04, 0x40); depth++; code(s.a); if (s.b) { op(0x05); code(s.b); } depth--; op(0x0b); return;
         case 'loop': if (!vectorise(s)) loop(s); return;
         case 'break': return op(0x0c, ...uleb(depth - breaks.at(-1)[0]));
@@ -489,11 +518,11 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
           if (take('__data')) { need('('); const b = blobs[Number(T[p++].v)]; need(')'); const at = place(b.length, 64); segs.push([at, b]); globals.set(n, { t: ty, g: at, name: n }); }
           else {
             const vals = []; let of = ty; while (of.k === 'a') of = of.of;
-            const v = () => { let e = ternary(); return e.op === 'num' ? e.v : bad(`${n} needs plain numbers`); };
+            const v = () => { let e = ternary(); return e.op === 'real' || (e.op === 'num' && of.k === 'f') ? cast(e, of).v : e.op === 'num' ? e.v : bad(`${n} needs plain numbers`); };
             if (take('{')) { while (!take('}')) { vals.push(v()); take(','); } } else vals.push(v());
             if (ty.k === 'a' && ty.n === 0) ty = arr(ty.of, vals.length);
             const at = place(ty.size, 16), bytes = new Uint8Array(ty.size), dv = new DataView(bytes.buffer);
-            vals.forEach((x, i) => { for (let j = 0; j < of.size; j++) dv.setUint8(i * of.size + j, Number(BigInt.asUintN(64, x) >> BigInt(8 * j) & 255n)); });
+            vals.forEach((x, i) => { if (of.k === 'f') { of === F32 ? dv.setFloat32(i * 4, x, true) : dv.setFloat64(i * 8, x, true); return; } for (let j = 0; j < of.size; j++) dv.setUint8(i * of.size + j, Number(BigInt.asUintN(64, x) >> BigInt(8 * j) & 255n)); });
             segs.push([at, bytes]); globals.set(n, { t: ty, g: at, name: n });
           }
         } else globals.set(n, { t: ty, name: n, g: null });
@@ -527,28 +556,69 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
     return bytes;
   }
 
-  // Runs a compiled program. `print` gets pieces of text; returns when the program ends.
+  // Runs a compiled program. `print` gets pieces of text. Says whether it came to its own end.
+  // `files` stands in for a disk: names and their bytes
   const DONE = {};
-  function run(module, { args = [], input = '', print, limit = Infinity, main = '' }) {
-    let mem, at = 0, eof = false, word = 0, buf = '', printed = 0;
-    const enc = new TextEncoder(), dec = new TextDecoder(), src = enc.encode(input), t0 = performance.now();
-    const u8 = () => new Uint8Array(mem.buffer), read = a => { const m = u8(); let e = a; while (m[e]) e++; return m.subarray(a, e); };
-    const flush = () => { if (buf) { print(buf); buf = ''; } };
-    const emit = s => { buf += s; printed += s.length; if (printed > limit) { buf += '\n(stopped: too much output)\n'; throw DONE; } if (buf.length > 4000 || s.includes('\n')) flush(); };
-    const slot = b => { const a = IO + 65536 + (word = (word + 1) & 15) * 128, m = u8(), n = Math.min(b.length, 127); m.set(b.subarray(0, n), a); m[a + n] = 0; return a; };
-    const env = {
-      text: a => emit(dec.decode(read(a))), num: v => emit(String(v)), unum: v => emit(String(BigInt.asUintN(64, v))), hex: v => emit(BigInt.asUintN(64, v).toString(16).padStart(16, '0')), chr: c => emit(String.fromCharCode(c)),
-      dr_ms: () => BigInt(Math.floor(performance.now() - t0) + 1000), is_eof: () => eof ? 1 : 0, dr_ready: () => 0, die: () => { throw DONE; },
-      dr_line() { let e = src.indexOf(10, at); if (at >= src.length) { eof = true; u8()[IO] = 0; return IO; } if (e < 0) { e = src.length; eof = true; } const n = Math.min(e - at, 65535), m = u8(); m.set(src.subarray(at, at + n), IO); m[IO + n] = 0; at = e + 1; return IO; },
-      dr_word: (a, i) => slot(enc.encode(dec.decode(read(a)).trim().split(/[ \t]+/)[i] ?? '')), dr_arg: i => slot(enc.encode(args[i] ?? '')),
-      strcmp(a, b) { const x = read(a), y = read(b); for (let i = 0; ; i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d || i >= x.length) return d; } },
-      atoll: a => { const m = /^\s*[-+]?\d+/.exec(dec.decode(read(a))); return m ? BigInt.asIntN(64, BigInt(m[0].trim().replace('+', ''))) : 0n; },
-      outside: (i, n, f, l) => { const file = dec.decode(read(f)); emit(`${main && file !== main ? `In ${file}, line` : 'Line'} ${l}: position ${i} is outside 0 to ${n - 1n}\n`); throw DONE; },
+  function run(module, { args = [], input = '', print, limit = Infinity, main = '', files = new Map() }) {
+    let mem, at = 0, eof = false, buf = '', printed = 0, heap = 0, stopped = false;
+    const enc = new TextEncoder(), dec = new TextDecoder(), src = enc.encode(input), t0 = performance.now(), making = [], open = [null];
+    // Text is handled as its bytes, one character each, so cutting it anywhere does no harm
+    const u8 = () => new Uint8Array(mem.buffer), toBytes = s => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; };
+    const fromBytes = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return s; };
+    const end = a => { const m = u8(), e = m.indexOf(0, a); return e; }, read = a => fromBytes(u8().subarray(a, end(a))), name = a => dec.decode(u8().slice(a, end(a)));
+    const flush = () => { if (buf) { print(dec.decode(toBytes(buf), { stream: true })); buf = ''; } };
+    const emit = s => { if (making.length) { making[making.length - 1] += s; return; } buf += s; printed += s.length; if (printed > limit) { buf += '\n(stopped: too much output)\n'; throw DONE; } if (buf.length > 4000 || s.includes('\n')) flush(); };
+    const die = s => { making.length = 0; stopped = true; if (s) emit(s + '\n'); throw DONE; };
+    const room = n => { const a = Math.ceil(heap / 16) * 16; heap = a + n; const more = heap - mem.buffer.byteLength; if (heap > 1.9 * 2 ** 30) die('Out of memory'); if (more > 0) try { mem.grow(Math.ceil(Math.max(more, Math.min(heap / 4, 1 << 26)) / 65536)); } catch { die('Out of memory'); } return a; };
+    const keep = s => { const a = room(s.length + 1), m = u8(); m.set(typeof s === 'string' ? toBytes(s) : s, a); m[a + s.length] = 0; return a; };
+    const shortest = (x, small) => {
+      if (Number.isNaN(x)) return 'nan'; if (!Number.isFinite(x)) return x > 0 ? 'inf' : '-inf'; if (x === 0) return '0';
+      let t; for (let p = 0; p < 15; p++) { t = x.toExponential(p); if ((small ? Math.fround(+t) : +t) === x) break; }
+      let [d, e] = t.replace(/^-/, '').split('e'); d = d.replace('.', '').replace(/0+$/, '') || '0'; e = +e; const sign = x < 0 ? '-' : '';
+      if (e < -5 || e > 15) return `${sign}${d[0]}${d.length > 1 ? '.' + d.slice(1) : ''}e${e}`;
+      if (e < 0) return `${sign}0.${'0'.repeat(-e - 1)}${d}`;
+      d = d.padEnd(e + 1, '0'); return sign + d.slice(0, e + 1) + (d.length > e + 1 ? '.' + d.slice(e + 1) : '');
     };
-    const inst = new WebAssembly.Instance(module, { env }); mem = inst.exports.memory;
+    const fixed = (x, n) => { // exactly half way goes to the even digit, as in C
+      if (!Number.isFinite(x)) return shortest(x); n = Math.min(Math.max(Number(n), 0), 50);
+      let s = Math.abs(x) >= 1e21 ? BigInt(x) + (n ? '.' + '0'.repeat(n) : '') : x.toFixed(n);
+      const all = Math.abs(x) < 1e21 ? x.toFixed(Math.min(n + 45, 100)) : '', rest = all.slice(all.indexOf('.') + 1 + n);
+      if (/^50*$/.test(rest) && /[13579]$/.test(s)) { const cut = all.slice(0, all.indexOf('.') + (n ? 1 + n : 0)); if (/[02468]$/.test(cut)) s = cut; }
+      return /^-[0.]*$/.test(s) ? s.slice(1) : s;
+    };
+    const whole = (f, where, line) => { const h = open[Number(f)]; return h || die(`${main && name(where) !== main ? `In ${name(where)}, line` : 'Line'} ${line}: this file isn't open. Opening a file gives 0 when it can't be done`); };
+    const join = l => { const b = new Uint8Array(l.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of l) { b.set(x, i); i += x.length; } return b; };
+    const shut = h => { if (h.out) files.set(h.name, join(h.out)); };
+    const put = (h, b) => { if (!h.out) return false; h.out.push(b); return true; };
+    const env = {
+      text: a => emit(read(a)), num: v => emit(String(v)), unum: v => emit(String(BigInt.asUintN(64, v))), hex: v => emit(BigInt.asUintN(64, v).toString(16).padStart(16, '0')), chr: c => emit(String.fromCharCode(c & 255)),
+      dr_ms: () => BigInt(Math.floor(performance.now() - t0) + 1000), is_eof: () => eof ? 1 : 0, dr_ready: () => 0, die: () => die(''),
+      dr_line() { if (at >= src.length) { eof = true; return keep(''); } let e = src.indexOf(10, at); if (e < 0) { e = src.length; eof = true; } const b = src.subarray(at, e); at = e + 1; return keep(b); },
+      dr_word: (a, i) => keep(i < 0 ? '' : read(a).replace(/^[ \t]+/, '').split(/[ \t]+/)[i] ?? ''), dr_arg: i => keep(enc.encode(args[i] ?? '')),
+      strcmp(a, b) { const x = read(a), y = read(b); return x < y ? -1 : x > y ? 1 : 0; },
+      atoll: a => { const m = /^\s*[-+]?\d+/.exec(read(a)); return m ? BigInt.asIntN(64, BigInt(m[0].trim().replace('+', ''))) : 0n; },
+      outside: (i, n, f, l) => { const file = name(f); die(`${main && file !== main ? `In ${file}, line` : 'Line'} ${l}: position ${i} is outside 0 to ${n - 1n}`); },
+      dr_new: n => room(Number(n)), dr_most: n => n > 2147483647n ? die('A list can hold about 2 billion values at most') : n,
+      text_open: () => { making.push(''); }, text_close: () => keep(making.pop()),
+      dr_length: a => end(a) - a, dr_char: (a, i) => { const k = BigInt(end(a) - a); return i >= 0n && i < k ? u8()[a + Number(i)] << 24 >> 24 : 0; },
+      dr_part: (a, i, n) => { const s = read(a); i = Number(i); n = Number(n); if (i < 0) { n += i; i = 0; } return keep(n > 0 ? s.slice(i, i + n) : ''); },
+      dr_find: (a, b, from) => read(a).indexOf(read(b), Number(from)), dr_letter: c => keep((c & 255n) === 0n ? '' : String.fromCharCode(Number(c & 255n))),
+      dr_dec: x => keep(shortest(x, false)), dr_dec32: x => keep(shortest(x, true)), dr_digits: (x, n) => keep(fixed(x, n)),
+      dr_number: a => parseFloat(/^[ \t]*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/i.exec(read(a))?.[0] ?? '0'),
+      round: x => Math.abs(x - Math.trunc(x)) >= 0.5 ? Math.trunc(x) + Math.sign(x) : Math.trunc(x), exp: Math.exp, log: Math.log, sin: Math.sin, cos: Math.cos, pow: Math.pow,
+      dr_open(a, how) { const n = name(a), old = files.get(n); if (!n || (how === 0 && !old)) return 0; let i = 1; while (open[i]) i++; if (i > 255) return 0; open[i] = how === 0 ? { name: n, data: old, at: 0 } : { name: n, out: how === 2 && old ? [old] : [] }; if (how) shut(open[i]); return i; },
+      dr_file_line(f, w, l) { const h = whole(f, w, l); if (!h.data || h.at >= h.data.length) return keep(''); let e = h.data.indexOf(10, h.at); if (e < 0) e = h.data.length; const b = h.data.subarray(h.at, e > h.at && h.data[e - 1] === 13 ? e - 1 : e); h.at = e + 1; return keep(b); },
+      dr_file_more(f, w, l) { const h = whole(f, w, l); return h.data && h.at < h.data.length ? 1 : 0; },
+      dr_get(f, w, l, p, n) { const h = whole(f, w, l); if (!h.data) return 0n; const b = h.data.subarray(h.at, h.at + Number(n)); u8().set(b, p); h.at += b.length; return BigInt(b.length); },
+      dr_put(f, w, l, p, n) { const h = whole(f, w, l); return n <= 0n || put(h, u8().slice(p, p + Number(n))) ? 1 : 0; }, dr_put_text(f, w, l, a) { put(whole(f, w, l), toBytes(read(a))); },
+      dr_close(f, w, l) { shut(whole(f, w, l)); open[Number(f)] = null; return 1; },
+      dr_file_size: a => { const b = files.get(name(a)); return BigInt(b ? b.length : -1); }, dr_read_file: a => { const b = files.get(name(a)), z = b ? b.indexOf(0) : 0; return keep(!b ? '' : z < 0 ? b : b.subarray(0, z)); }, dr_write_file(a, b) { const n = name(a); if (!n) return 0; files.set(n, toBytes(read(b))); return 1; },
+    };
+    const inst = new WebAssembly.Instance(module, { env }); mem = inst.exports.memory; heap = mem.buffer.byteLength;
     try { inst.exports.main(); }
-    catch (e) { if (e !== DONE) { flush(); print(/unreachable|stack/i.test(e.message) ? 'Stopped: a function calls itself too deeply, or a value was impossible\n' : `Stopped: ${/divide|remainder/.test(e.message) ? 'division by zero' : /bounds/.test(e.message) ? 'read outside memory' : e.message}\n`); } }
-    flush();
+    catch (e) { if (e !== DONE) { stopped = true; making.length = 0; flush(); print(/unreachable|stack/i.test(e.message) ? 'Stopped: a function calls itself too deeply, or a value was impossible\n' : `Stopped: ${/divide|remainder/.test(e.message) ? 'division by zero' : /bounds/.test(e.message) ? 'read outside memory' : e.message}\n`); } }
+    for (const h of open) if (h) shut(h);
+    flush(); return !stopped;
   }
   return { compile, run, CError };
 })();

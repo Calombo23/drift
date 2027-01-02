@@ -40,6 +40,7 @@ runs('data files', 'var d: i16[5] = file "five.bin"\n' + main('  say(sum(d), " "
 check('tune is a plain number', out(make(main('  say(tune 85, " ", tune -3 in -9 to 0)'))), '85 -3');
 
 require('./new.js')({ runs, wrong, main });
+require('./data.js')({ runs, wrong, main, file: path.join(dir, 'data file') });
 
 // ---- mistakes
 wrong('square used as a board', 'fn f(b: bits): int = count(b)\n' + main('  3 -> s\n  say(f(s))'), /Use bit\(square\)/);
