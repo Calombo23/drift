@@ -1,0 +1,343 @@
+# Trains the engine's neural network from the games that selfplay.drift writes.
+#   drift build train.drift
+#   ./train net.bin EPOCHS THREADS games1.txt games2.txt ...
+# Half the positions are mirrored left to right each time, which stretches the data.
+# Shape: 768 inputs -> 2 x WIDTH -> 1 of 8. The side to move comes first.
+
+const WIDTH = 512                       # NETWORK_WIDTH in network.drift must be the same
+const LAYERS = 8                        # output layers: which one is used depends on how many pieces are left
+const WORKERS = 16                      # the most threads it can use
+const BATCH = 8192                      # positions between two small changes to the network
+const RESULT = 0.1                      # how much the game's result counts, next to the search score
+const SCALE = 400.0                     # this many hundredths of a pawn is a 73% chance to win
+const LIMIT: f32 = 1.98                 # no weight gets larger, so 16-bit numbers are enough later
+
+# A position in 54 bytes
+struct Sample
+  n: u8                                 # how many pieces
+  black: u8                             # 1 if it is Black's turn
+  result: u8                            # for the side to move: 2 won, 1 draw, 0 lost
+  at: u8[32]
+  piece: u8[32]                         # 0 to 5 black pawn to king, 6 to 11 white
+  score: i16                            # for the side to move
+end
+
+struct Net
+  input: f32[768, WIDTH]
+  bias: f32[WIDTH]
+  out: f32[LAYERS, 2, WIDTH]
+  out_bias: f32[LAYERS]
+end
+# The same, as the engine reads it: struct Network in network.drift
+struct Packed
+  input: i16[768, WIDTH]
+  bias: i16[WIDTH]
+  out: i16[LAYERS, 2, WIDTH]
+  out_bias: i32[LAYERS]
+end
+
+var net: Net
+var mean: Net                           # running averages of the gradients, for the Adam method
+var spread: Net
+var grad: Net[WORKERS]                  # every thread adds up its own part
+var loss: f64[WORKERS]
+var packed: Packed
+
+var data: Sample[]
+var order: int[]
+var workers: int = 1
+var at_batch: int                       # where this batch begins
+var tries: int                          # batches so far
+var rate: f32                           # how large the changes are now
+var fix1: f32
+var fix2: f32
+var dice: u64 = 88172645463325252
+
+fn roll(): u64
+  dice ^ dice << 13 -> dice
+  dice ^ dice >> 7 -> dice
+  dice ^ dice << 17 -> dice
+  return dice
+end
+
+# ---------------------------------------------------------------- reading the games
+
+fn kind(c: int): int                    # 0 to 5 for pnbrqk, 6 to 11 for PNBRQK, -1 for anything else
+  each i in 0 upto 12
+    if char("pnbrqkPNBRQK", i) == c then return i
+  end
+  return -1
+end
+table KIND[c: 256]: i8 = kind(c)
+
+# One line: board, side to move, score for White, the game's result for White
+fn read_sample(l: text, var x: Sample): bool
+  word(l, 0) -> board
+  0 -> s
+  0 -> x.n
+  each i in 0 upto length(board)
+    char(board, i) -> c
+    if c >= '1' and c <= '8'
+      c - '0' ->+ s
+    else if c != '/'
+      int(KIND[c & 255]) -> p
+      if p < 0 or x.n == 32 or s > 63 then return no
+      s ^ 56 -> x.at[x.n]
+      p -> x.piece[x.n]
+      1 ->+ x.n
+      1 ->+ s
+    end
+  end
+  if s != 64 then return no
+  word(l, 1) == "b" -> black
+  int(number(word(l, 2))) -> score
+  int(number(word(l, 3))) -> result
+  (if black then 1 else 0) -> x.black
+  (if black then -score else score) -> x.score
+  (if black then 2 - result else result) -> x.result
+  return yes
+end
+
+fn read_games(name: text): bool
+  open_read(name) -> f
+  if f == 0 then return no
+  while input_open(f)
+    var x: Sample
+    if read_sample(read_line(f), x) then add(data, x)
+  end
+  close(f)
+  return yes
+end
+
+# ---------------------------------------------------------------- the network
+
+fn sigmoid(x: f32): f32 = 1 / (1 + exp(-x))
+
+# The row for a piece, seen by one side: its own pieces first, the board turned around for Black
+fn row(piece: int, s: int, who: int): int
+  (if piece < 6 then 1 else 0) -> black
+  return ((if black != who then 6 else 0) + piece % 6) * 64 + (if who == 1 then s ^ 56 else s)
+end
+
+fn layer(x: Sample): int = (x.n - 2) * LAYERS / 31
+
+# What the network thinks. Keeps the middle of the sum for learning
+fn look(x: Sample, mirror: int, var mid: f32[2, WIDTH], var rows: int[2, 32]): f32
+  layer(x) -> z
+  net.out_bias[z] -> out
+  each k in 0 upto 2
+    net.bias -> mid[k]
+    each i in 0 upto x.n
+      row(x.piece[i], x.at[i] ^ mirror, x.black ^ k) -> r
+      r -> rows[k, i]
+      net.input[r] ->+ mid[k]
+    end
+    clamp(mid[k], 0.0, 1.0) -> c
+    sum(c * c * net.out[z, k]) ->+ out
+  end
+  return out
+end
+
+# What it should have thought: mostly the search score, a little the game's result
+fn goal(x: Sample): f32 = (1 - RESULT) * sigmoid(x.score / SCALE) + RESULT * x.result / 2
+
+fn learn(id: int)
+  raw var mid: f32[2, WIDTH]
+  raw var rows: int[2, 32]
+  0.0 -> total
+  at_batch + id -> i
+  while i < at_batch + BATCH
+    data[order[i]] -> x
+    (if (u64(i) * 0x9E3779B97F4A7C15 ^ u64(order[i]) * u64(tries) * 0xD6E8FEB86659FD93) >> 63 == 1 then 7 else 0) -> mirror
+    sigmoid(look(x, mirror, mid, rows)) -> y
+    y - goal(x) -> wrong
+    wrong * wrong ->+ total
+    2 * wrong * y * (1 - y) -> push      # which way, and how hard
+    layer(x) -> z
+    push ->+ grad[id].out_bias[z]
+    each k in 0 upto 2
+      clamp(mid[k], 0.0, 1.0) -> c
+      push * c * c ->+ grad[id].out[z, k]
+      (if (mid[k] > 0) & (mid[k] < 1) then push * 2 * mid[k] * net.out[z, k] else 0.0) -> back
+      back ->+ grad[id].bias
+      each p in 0 upto x.n
+        back ->+ grad[id].input[rows[k, p]]
+      end
+    end
+    workers ->+ i
+  end
+  total -> loss[id]
+end
+
+# Adam: a step for every weight, smaller where the gradients jump around
+fn step[size: int](var x: f32[size], var m: f32[size], var v: f32[size], g: f32[size])
+  m * 0.9 + g * 0.1 -> m
+  v * 0.999 + g * g * 0.001 -> v
+  clamp(x - m * fix1 / (sqrt(v * fix2) + 0.00000001), -LIMIT, LIMIT) -> x
+end
+const INPUTS = 768
+fn improve(id: int)
+  id -> i
+  while i < INPUTS + 2 * LAYERS + 2      # every row of the network is one piece of work
+    0 -> g: f32[WIDTH]
+    if i < INPUTS
+      each t in 0 upto workers
+        grad[t].input[i] ->+ g
+        0 -> grad[t].input[i]
+      end
+      g / BATCH -> g
+      step[WIDTH](net.input[i], mean.input[i], spread.input[i], g)
+    else if i < INPUTS + 2 * LAYERS
+      (i - INPUTS) / 2 -> z
+      (i - INPUTS) % 2 -> k
+      each t in 0 upto workers
+        grad[t].out[z, k] ->+ g
+        0 -> grad[t].out[z, k]
+      end
+      g / BATCH -> g
+      step[WIDTH](net.out[z, k], mean.out[z, k], spread.out[z, k], g)
+    else if i == INPUTS + 2 * LAYERS
+      each t in 0 upto workers
+        grad[t].bias ->+ g
+        0 -> grad[t].bias
+      end
+      g / BATCH -> g
+      step[WIDTH](net.bias, mean.bias, spread.bias, g)
+    else
+      0 -> h: f32[LAYERS]
+      each t in 0 upto workers
+        grad[t].out_bias ->+ h
+        0 -> grad[t].out_bias
+      end
+      h / BATCH -> h
+      step[LAYERS](net.out_bias, mean.out_bias, spread.out_bias, h)
+    end
+    workers ->+ i
+  end
+end
+
+# Writes the network as whole numbers, which is how the engine uses it
+fn save(name: text): bool
+  each i in 0 upto INPUTS
+    i16(round(net.input[i] * 255)) -> packed.input[i]
+  end
+  i16(round(net.bias * 255)) -> packed.bias
+  each z in 0 upto LAYERS
+    each k in 0 upto 2
+      i16(round(net.out[z, k] * 64)) -> packed.out[z, k]
+    end
+  end
+  int(round(net.out_bias * (255 * 64))) -> packed.out_bias
+  open_write(name) -> f
+  if f == 0 then return no
+  write_bytes(f, packed) -> fine
+  return close(f) and fine
+end
+
+fn start_small(var l: f32[WIDTH])
+  each j in 0 upto WIDTH
+    (f32(roll() >> 40) / 16777216 - 0.5) * 0.1 -> l[j]
+  end
+end
+
+fn main()
+  if arg(3) == ""
+    say("train net.bin EPOCHS THREADS games.txt ...")
+    return
+  end
+  int(number(arg(1))) -> epochs
+  clamp(int(number(arg(2))), 1, WORKERS) -> workers
+  3 -> i
+  while arg(i) != ""
+    if not read_games(arg(i)) then say("Can't read {arg(i)}")
+    1 ->+ i
+  end
+  min(length(data) / 50, 100000) -> held
+  length(data) - held -> n
+  say("{length(data)} positions, the last {held} kept aside for testing")
+  if n < BATCH
+    say("Too few positions: training needs at least {BATCH}, and millions to work well")
+    return
+  end
+  each i in 0 upto n
+    add(order, i)
+  end
+  each i in 0 upto INPUTS
+    start_small(net.input[i])
+  end
+  each z in 0 upto LAYERS
+    start_small(net.out[z, 0])
+    start_small(net.out[z, 1])
+  end
+  0.1 -> net.bias
+
+  epochs * (n / BATCH) -> all
+  each e in 1 to epochs
+    clock_ms() -> began
+    n - 1 -> i
+    while i > 0                          # a new order every time
+      int(roll() % u64(i + 1)) -> j
+      order[i] -> hold
+      order[j] -> order[i]
+      hold -> order[j]
+      1 ->- i
+    end
+    0.0 -> total
+    each b in 0 upto n / BATCH
+      b * BATCH -> at_batch
+      1 ->+ tries
+      0.001 * (0.01 + 0.99 * 0.5 * (1 + cos(3.14159 * tries / all))) -> rate
+      rate / (1 - pow(0.9, tries)) -> fix1
+      1 / (1 - pow(0.999, tries)) -> fix2
+      parallel workers learn
+      each t in 0 upto workers
+        loss[t] ->+ total
+      end
+      parallel workers improve
+    end
+    0.0 -> test_loss
+    raw var mid: f32[2, WIDTH]
+    raw var rows: int[2, 32]
+    each i in n upto length(data)
+      data[i] -> x
+      sigmoid(look(x, 0, mid, rows)) - goal(x) -> d
+      d * d ->+ test_loss
+    end
+    say("epoch {e}: training error {digits(total / (n / BATCH * BATCH), 5)}, on unseen positions {digits(test_loss / held, 5)}, {digits((clock_ms() - began) / 1000.0, 1)} s")
+    if not save(arg(0))
+      say("Can't write {arg(0)}")
+      return
+    end
+  end
+end
+
+# ---------------------------------------------------------------- tests
+
+test "reading a position"
+  var x: Sample
+  check(read_sample("4k3/8/8/8/8/8/4P3/4K3 b 35 2", x))
+  check(x.n == 3)
+  check(x.at[0] == 60)
+  check(x.piece[0] == 5)
+  check(x.piece[1] == 6)
+  check(x.score == -35)
+  check(x.result == 0)
+  check(not read_sample("4k3/8 w 0 1", x))
+end
+
+test "both sides see the same thing"
+  check(row(0, 52, 1) == row(6, 12, 0))  # a pawn on its first square
+  check(row(6, 12, 1) == row(0, 52, 0))
+end
+
+test "one step goes the right way"
+  var x: f32[8]
+  var m: f32[8]
+  var v: f32[8]
+  1 -> g: f32[8]
+  0.01 -> fix1
+  1 -> fix2
+  step[8](x, m, v, g)
+  check(x[0] < 0)
+  check(x[7] == x[0])
+end

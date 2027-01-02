@@ -15,7 +15,7 @@ for f in *.drift; do
   node driftc.js c "$f" > "$t/a.c"; node driftc.js c "$f" --check > "$t/b.c"
   for c in a b; do for arch in x86-64 x86-64-v2 x86-64-v3 x86-64-v4; do "$kit/bin/gcc.exe" -std=gnu11 -fwrapv -w -march=$arch -M "$t/$c.c" >> "$t/deps"; done; done
 done
-"$kit/bin/gcc.exe" -M train.c >> "$t/deps"
+
 tr ' ' '\n' < "$t/deps" | tr '\\' '/' | sed -n 's#.*/include/#include/#p' | sort -u | while read -r h; do if [ -f "$kit/$h" ]; then copy "$h"; fi; done
 for l in mingw32 mingwex msvcrt ucrt ucrtbase moldname kernel32 user32 advapi32 shell32 pthread winpthread m; do if [ -f "$kit/lib/lib$l.a" ]; then copy "lib/lib$l.a"; fi; done
 (cd "$kit" && ls lib/*.o) | while read -r f; do copy "$f"; done
