@@ -32,6 +32,11 @@ check('no such file', go(['build', 'nothing.drift']), /Can't find .*nothing\.dri
 put('ask.drift', 'fn main()\n  read_line() -> l\n  say("you said {l}")\nend\n');
 check('a program can read what you type', go(['run', 'ask.drift'], { input: 'hi there\n' }), 'you said hi there\n[0]');
 check('--check finds a mistake', (put('range.drift', 'var a: int[4]\nfn main()\n  int(number("7")) -> i\n  say(a[i])\nend\n'), go(['run', 'range.drift', '--check'])), /range\.drift:4: position 7 is outside 0 to 3\n\[1\]$/);
+check('looks for mistakes only', go(['check', 'engine.drift']), 'No mistakes found\n[0]');
+check('runs the tests of a library', go(['test', 'chess.drift']), /All 5 tests passed\n\[0\]$/);
+check('runs the tests of the trainer', go(['test', 'train.drift']), /All 3 tests passed\n\[0\]$/);
+put('data.drift', 'var l: text[]\nfn main()\n  each i in 0 upto 3\n    add(l, "ção {i * 0.5}")\n  end\n  open_write("olá.txt") -> f\n  each t in l\n    say_to(f, t)\n  end\n  say(close(f))\n  read_file("olá.txt") -> all\n  split(all, letter(10)) -> back\n  say("{length(back)} {back[2]} {file_size("olá.txt")} {digits(sqrt(2), 5)} {1e21} {0.1 + 0.2}")\nend\n');
+check('lists, files and decimals', go(['run', 'data.drift']), 'yes\n4 ção 1 26 1.41421 1e21 0.3\n[0]');
 const t = Date.now(); check('builds the engine', go(['build', 'engine.drift']), '[0]'); console.log(`       in ${((Date.now() - t) / 1000).toFixed(1)} s`);
 const engine = path.join(kit, WIN ? 'engine.exe' : 'engine');
 check('the engine runs', go(['bench'], { exe: engine }), /\d+ nodes in \d+ ms/); console.log('       ' + go(['bench'], { exe: engine }).trim());

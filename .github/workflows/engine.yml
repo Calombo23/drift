@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['.github/workflows/engine.yml', 'release/**', 'tests/kit.js', 'driftc.js', 'match.js', 'speed.js', '*.drift']
+    paths: ['.github/workflows/engine.yml', 'release/**', 'tests/kit.js', 'driftc.js', 'match.js', 'speed.js', '*.drift', 'editor/**']
 permissions:
   contents: read
 jobs:
@@ -81,7 +81,7 @@ jobs:
         run: |
           d=files/drift-language; mkdir -p $d/licences
           node release/kit.js ../qjs $d/drift${{ matrix.exe }} --cc "${CC:-gcc -static}"
-          cp *.drift net.bin $d/; cp release/README-language.txt $d/README.txt
+          cp *.drift net.bin $d/; node editor/vsix.js $d/drift-vscode.vsix; cp release/README-language.txt $d/README.txt
           cp release/licences/* $d/licences/; cp LICENSE $d/licences/Drift.txt; cp ../qjs/LICENSE $d/licences/QuickJS.txt
           if [ ${{ matrix.system }} = windows ]; then cp "release/Start here.cmd" $d/; else rm $d/licences/GPL-3.txt; fi
           ls -l $d $d/licences; du -sm $d

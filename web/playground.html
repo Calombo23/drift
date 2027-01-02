@@ -34,10 +34,11 @@ button:disabled{opacity:.5;cursor:default}[hidden]{display:none!important}
 .go{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.6fr) auto;gap:8px}
 #run,#duel{min-height:52px;font-size:18px}#run{background:var(--hot);color:#2b0500}#duel{background:var(--ink);color:var(--bg)}
 .ed{background:var(--paper);border-radius:14px;height:320px;max-height:min(62vh,560px);display:grid;grid-template-columns:44px minmax(0,1fr);overflow:hidden}
-#nums,#hl,#code{margin:0;padding:14px 0;font-size:16px;line-height:24px;white-space:pre;tab-size:2;font-variant-ligatures:none;letter-spacing:0}
+#nums,#hl,#code,#wavy{margin:0;padding:14px 0;font-size:16px;line-height:24px;white-space:pre;tab-size:2;font-variant-ligatures:none;letter-spacing:0}
 #nums{text-align:right;padding-right:10px;color:var(--dim);overflow:hidden;font-size:13px}#nums b{color:#fff;background:#c2281a;border-radius:4px;padding:0 3px}
 .lay{position:relative;overflow:hidden}
-#hl,#code{position:absolute;inset:0;width:100%;height:100%;padding-right:14px;border:0}#hl{overflow:hidden;pointer-events:none}
+#hl,#code,#wavy{position:absolute;inset:0;width:100%;height:100%;padding-right:14px;border:0}#hl,#wavy{overflow:hidden;pointer-events:none}#wavy{color:transparent}#wavy u{text-decoration:underline wavy #e5392b 2px;text-underline-offset:3px;text-decoration-skip-ink:none}
+#live{min-height:25px;color:var(--ink);overflow-wrap:anywhere}#live:not(:empty)::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:#c2281a;margin-right:8px}#tests{background:var(--ink);color:var(--bg);width:100%}
 #code{background:none;color:transparent;caret-color:var(--ink);resize:none;outline:0;overflow:auto;border-radius:0}
 #keys button{font-family:"JetBrains Mono",monospace;min-width:46px}
 #res{background:var(--paper);border-radius:14px;overflow:hidden;scroll-margin-top:10px}
@@ -58,11 +59,13 @@ label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkb
   <div id="work" class="col">
     <div class="col">
       <div id="card"><div id="steps" aria-label="Lesson steps"></div><h2 id="ttl"></h2><div id="txt" class="col" style="gap:8px"></div><p class="try" id="tryit"></p></div>
-      <div class="ed"><pre id="nums" aria-hidden="true"></pre><div class="lay"><pre id="hl" aria-hidden="true"></pre><textarea id="code" aria-label="Drift code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea></div></div>
+      <div class="ed"><pre id="nums" aria-hidden="true"></pre><div class="lay"><pre id="hl" aria-hidden="true"></pre><pre id="wavy" aria-hidden="true"></pre><textarea id="code" aria-label="Drift code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea></div></div>
+      <p id="live" role="status"></p>
       <div class="row" id="keys" aria-label="Insert"></div>
     </div>
     <div class="col">
       <div class="go"><button id="run">Run</button><button id="duel">Play against it</button><button id="reset">Reset</button></div>
+      <button id="tests" hidden>Run the tests</button>
       <div id="res"><header><span id="state" role="status">Ready</span><button id="copy">Copy report</button></header><div id="err" role="alert" hidden></div><button id="jump" hidden></button><pre id="out" tabindex="0" aria-label="Output"></pre></div>
       <details><summary>Settings</summary>
         <label><input type="checkbox" id="safe" checked> Find mistakes while running (slower)</label>
@@ -107,15 +110,78 @@ label{display:flex;gap:10px;align-items:center;min-height:44px}input[type=checkb
 {
 const $ = id => document.getElementById(id);
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const WORDS = new Set('use const enum struct var own shared raw table startup fn if then else each in to upto while return stop skip end and or not yes no parallel search tune follow when is'.split(' '));
-const paint = src => src.replace(/(#[^\n]*)|("[^"\n]*"?|'.')|([A-Za-z_]\w*)|(\b\d\w*)|(->[-+|&^]?)|([^])/g, (m, c, s, w, n, a) =>
+const WORDS = new Set('use const enum struct var own shared raw table startup fn if then else each in to upto while return stop skip end and or not yes no parallel search tune follow when is test'.split(' '));
+const paint = src => src.replace(/(#[^\n]*)|("(?:\{(?!\{)(?:[^{}"\n]|"[^"\n]*")*\}|[^"\n])*"?|'.')|([A-Za-z_]\w*)|(\b\d\w*)|(->[-+|&^]?)|([^])/g, (m, c, s, w, n, a) =>
   c ? `<span class="c">${esc(m)}</span>` : s ? `<span class="s">${esc(m)}</span>` : a || WORDS.has(w) ? `<span class="k">${esc(m)}</span>` : n ? `<span class="n">${m}</span>` : esc(m));
 
 const PLAYS = /bestmove|uci_answer/;
+const RESULTS = `# Keeps the results of some games, and works out how well each player did.
+# Tap "Run the tests" to check that it is right.
+
+struct Player
+  name: text
+  points: decimal
+  games: int
+end
+var players: Player[]
+
+# Where a player is in the list. New names are added
+fn player(name: text): int
+  each i in 0 upto length(players)
+    if players[i].name == name then return i
+  end
+  var p: Player
+  name -> p.name
+  add(players, p)
+  return length(players) - 1
+end
+
+# One line looks like: Anna Bruno 0.5
+fn game(line: text)
+  split(line, " ") -> w
+  decimal(w[2]) -> first_gets
+  player(w[0]) -> a
+  player(w[1]) -> b
+  first_gets ->+ players[a].points
+  1 - first_gets ->+ players[b].points
+  1 ->+ players[a].games
+  1 ->+ players[b].games
+end
+
+fn percent(p: Player): decimal = 100 * p.points / p.games
+
+fn main()
+  open_write("games.txt") -> f
+  say_to(f, "Anna Bruno 1")
+  say_to(f, "Bruno Clara 0.5")
+  say_to(f, "Clara Anna 0")
+  close(f)
+
+  open_read("games.txt") -> f
+  while input_open(f)
+    game(read_line(f))
+  end
+  close(f)
+
+  each p in players
+    say("{p.name}: {p.points} of {p.games}, {digits(percent(p), 1)}%")
+  end
+end
+
+test "points go to both players"
+  game("Anna Bruno 0.5")
+  game("Bruno Anna 1")
+  check(length(players) == 2)
+  check(players[0].points == 0.5)
+  check(players[1].points == 1.5)
+  check(percent(players[1]) == 75)
+end
+`;
 const BLANK = 'use "chess.drift"\n\nfn main()\n  var b: Board\n  set_start(b)\n  show(b)\nend\n';
 const PROGRAMS = [
   ...LESSON.map((s, i) => ({ id: ['libs', 'next'][i - 7] ?? 'lesson' + i, name: `${i + 1}. ${s.title}`, group: 'Lesson: build your first engine', code: s.code, step: i })),
   { id: 'mine', name: 'My own program', group: 'Yours', code: BLANK },
+  { id: 'results', name: 'Lists, text, files and tests', group: 'Examples', code: RESULTS },
   { id: 'small', name: 'A small, strong engine', group: 'Examples', code: DRIFT.lib['small.drift'] },
   { id: 'ttt', name: 'Solve tic-tac-toe', group: 'Examples', code: DRIFT.lib['tictactoe.drift'] },
   { id: 'minimax', name: 'Minimax against pruning', group: 'Examples', code: DRIFT.lib['minimax.drift'], args: ['3'] },
@@ -129,6 +195,11 @@ const REF = [
   ['Repeat', 'each i in 0 upto 8     # 0 to 7\n  say(i)\nend\neach s in b.piece[PAWN] # every pawn\n  say(s)\nend'],
   ['Choose', 'when p\n  is KNIGHT, BISHOP then say(3)\n  is ROOK then say(5)\n  else say(0)\nend'],
   ['Functions', 'fn double(n: int): int = n * 2\n\nfn clear(var b: Board)  # may change b\n  0 -> b.piece\nend'],
+  ['Lists that grow', '[3, 1, 2] -> l         # or: var l: int[]\nadd(l, 7)\nremove(l, 0) -> x      # x is 3\neach n in l\n  say(n)\nend\nsay(length(l))'],
+  ['Text', '"Anna" -> name\n"Hi " + name + "!" -> t\n"{t} You have {2 * 3} moves" -> t\neach w in split(t, " ")\n  say(w)\nend'],
+  ['Numbers with a point', '1.0 / 3 -> x           # 1 / 3 would be 0\nsay(digits(x, 2))      # 0.33\nsay(round(x * 100))    # 33\nsqrt(2) -> y'],
+  ['Tests', 'fn double(n: int): int = n * 2\n\ntest "double works"\n  check(double(4) == 8)\nend'],
+  ['Files', 'open_write("log.txt") -> f\nsay_to(f, "game 1 ", 0.5)\nclose(f)\nsay(read_file("log.txt"))'],
   ['Boards of bits', 'bit(12) -> one         # just square 12\ncount(one | bit(3))    # 2\nfirst(b.piece[KING])   # its square'],
 ];
 
@@ -152,21 +223,32 @@ function setup(d) {
   const get = src => { const module = { exports: {} }; new Function('module', 'require', src)(module, Object.assign(n => stubs[n], { main: null })); return module.exports; };
   self.D = get(d.driftc); self.W = get(d.wasm);
 }
-let last = '', mod, mine = [];
+let last = '', mod, mine = []; const disk = new Map(); // what programs write is there until the page is closed
 onmessage = e => {
   const m = e.data;
   if (m.setup) { setup(m.setup); return; }
+  const bring = () => { FILES.set('program.drift', m.code); for (const f of mine) FILES.delete(f); mine = Object.keys(m.libs); for (const f of mine) FILES.set(f, m.libs[f]); };
+  if (m.look) { bring(); last = ''; let l = []; try { l = D.inspect(m.file).problems.filter(p => p.file === m.file); } catch {} postMessage({ look: m.look, problems: l }); return; }
+  if (m.test) {
+    const t0 = performance.now();
+    try {
+      bring(); last = ''; const blobs = [], o = { web: blobs, check: true, test: true }, mod = new WebAssembly.Module(W.compile(D.compileFile(m.file, o), blobs)); let good = 0;
+      o.test.forEach((t, i) => { let s = ''; const end = W.run(mod, { args: [String(i)], main: m.file, print: x => { s += x; }, limit: 100000, files: disk }); const [fine, said] = D.tested(t, s.split('\\n'), !end); if (fine) good++; postMessage({ print: said + '\\n' }); });
+      const n = o.test.length; postMessage({ print: '\\n' + (good === n ? (n === 1 ? 'The test passed' : 'All ' + n + ' tests passed') : n === 1 ? 'The test failed' : n - good + ' of ' + n + ' tests failed') + '\\n' });
+    } catch (x) { postMessage({ error: String(x.message || x), known: x.constructor.name === 'DriftError' }); return; }
+    postMessage({ done: true, ran: performance.now() - t0 }); return;
+  }
   const key = JSON.stringify([m.check, m.code, m.libs]); let t = performance.now();
   try {
-    if (key !== last) { FILES.set('program.drift', m.code); for (const f of mine) FILES.delete(f); mine = Object.keys(m.libs); for (const f of mine) FILES.set(f, m.libs[f]); const blobs = []; last = ''; mod = new WebAssembly.Module(W.compile(D.compileFile('program.drift', { web: blobs, check: m.check }), blobs)); last = key; }
+    if (key !== last) { bring(); const blobs = []; last = ''; mod = new WebAssembly.Module(W.compile(D.compileFile('program.drift', { web: blobs, check: m.check }), blobs)); last = key; }
   } catch (x) { postMessage({ error: String(x.message || x), known: x.constructor.name === 'DriftError' }); return; }
   const built = performance.now() - t; t = performance.now();
-  W.run(mod, { args: m.args || [], input: m.input || '', main: 'program.drift', print: s => postMessage({ print: s }), limit: 300000 });
+  W.run(mod, { args: m.args || [], input: m.input || '', main: 'program.drift', files: disk, print: s => postMessage({ print: s }), limit: 300000 });
   postMessage({ done: true, built, ran: performance.now() - t });
 };`;
 function start() {
   worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })));
-  worker.onmessage = e => { const m = e.data; if (m.print !== undefined) onDone?.print?.(m.print); else { const f = onDone; onDone = null; busy = false; f?.end(m); } };
+  worker.onmessage = e => { const m = e.data; if (m.look) { looked(m); return; } if (m.print !== undefined) onDone?.print?.(m.print); else { const f = onDone; onDone = null; busy = false; f?.end(m); } };
   worker.onerror = e => { const f = onDone; onDone = null; busy = false; f?.end({ error: 'This browser could not start the compiler: ' + (e.message || 'unknown reason') }); };
   worker.postMessage({ setup: DRIFT });
 }
@@ -175,7 +257,7 @@ const send = (job, print) => new Promise(end => { busy = true; onDone = { print,
 
 // ---- editor
 const code = $('code');
-const sync = () => { $('hl').scrollTop = $('nums').scrollTop = code.scrollTop; $('hl').scrollLeft = code.scrollLeft; };
+const sync = () => { $('hl').scrollTop = $('wavy').scrollTop = $('nums').scrollTop = code.scrollTop; $('hl').scrollLeft = $('wavy').scrollLeft = code.scrollLeft; };
 function refresh() { $('hl').innerHTML = paint(code.value) + '\n\n'; $('nums').innerHTML = code.value.split('\n').map((_, i) => bad.has(i + 1) ? `<b>${i + 1}</b>` : i + 1).join('\n') + '\n\n'; $('nums').parentElement.style.height = Math.max(200, code.value.split('\n').length * 24 + 40) + 'px'; sync(); }
 const LIBCODE = n => `# What does your library do? Say it here.
 #
@@ -201,11 +283,27 @@ function open(p, text) {
     $('steps').innerHTML = LESSON.map((x, i) => `<button aria-label="Step ${i + 1}: ${esc(x.title)}"${i === p.step ? ' aria-current="step"' : ''}>${i + 1}</button>`).join('');
   }
   $('err').hidden = true; $('out').textContent = p.lib ? 'This is a library. Tap Check to look for mistakes, then use it from any program.' : 'Press Run to see what this program does.'; $('state').textContent = 'Ready'; output = '';
-  duelable(); refresh(); store('at', p.id);
+  duelable(); testable(); refresh(); wipe(); soon(); store('at', p.id);
 }
 const duelable = () => { $('duel').disabled = cur.lib || !PLAYS.test(code.value); };
 const runName = () => cur.lib ? 'Check' : 'Run', copyName = () => cur.lib ? 'Copy library' : 'Copy report';
-function changed() { bad.clear(); refresh(); duelable(); save(); }
+// Mistakes while typing: wait for a short pause, then look without running anything
+let pause = 0, glance = 0, slips = [];
+const fileName = () => cur.lib ? cur.name : 'program.drift';
+function underline() {
+  const at = new Map(); for (const p of slips) if (!at.has(p.line)) at.set(p.line, p);
+  $('wavy').innerHTML = code.value.split('\n').map((l, i) => { const p = at.get(i + 1); return p ? `${esc(l.slice(0, p.from))}<u>${esc(l.slice(p.from, p.to) || ' ')}</u>${esc(l.slice(Math.max(p.to, p.from)))}` : esc(l); }).join('\n') + '\n\n'; sync();
+}
+const wipe = () => { slips = []; $('live').textContent = ''; underline(); };
+function looked(m) {
+  if (m.look !== glance) return; // something newer was typed
+  slips = m.problems; if (slips.length || $('err').hidden) { bad = new Set(slips.map(p => p.line)); refresh(); }
+  $('live').textContent = slips.length ? `Line ${slips[0].line}: ${slips[0].text}${slips.length > 1 ? ` (and ${slips.length - 1} more)` : ''}` : ''; underline();
+}
+const look = () => { if (!busy) worker.postMessage({ look: ++glance, file: fileName(), code: code.value, libs: myLibs() }); };
+const soon = () => { glance++; clearTimeout(pause); pause = setTimeout(look, 450); };
+const testable = () => { $('tests').hidden = !/^test "/m.test(code.value); };
+function changed() { bad.clear(); refresh(); underline(); duelable(); testable(); save(); soon(); }
 function insert(s, back = 0) {
   code.focus();
   if (!document.execCommand('insertText', false, s)) { code.setRangeText(s, code.selectionStart, code.selectionEnd, 'end'); changed(); }
@@ -218,13 +316,14 @@ function explain(m) { // compiler messages: mark the lines
   const text = m.error.split('\n').map(l => (l.startsWith(own + ':') ? 'program.drift' + l.slice(own.length) : l).replace(/^program\.drift:(\d+): /, (_, n) => { bad.add(+n); return `Line ${n}: `; }).replace(/^(\w+\.drift):(\d+): /, 'In $1, line $2: ')).join('\n').replace(/program\.drift, line/g, 'this program, line');
   $('err').textContent = m.known || /^This browser/.test(text) ? text : `Drift itself failed here. Please report it.\n${text}`; $('err').hidden = false; refresh();
 }
-async function run() {
+async function run(job) {
   if (busy) { halt(); return; }
-  code.blur(); output = ''; $('out').textContent = ''; $('err').hidden = true; bad.clear(); refresh();
-  $('jump').hidden = true; $('run').textContent = 'Stop'; $('state').textContent = cur.lib ? 'Checking' : 'Running'; const from = cur;
+  const testing = job === 'tests'; clearTimeout(pause); glance++; wipe(); code.blur(); output = ''; $('out').textContent = ''; $('err').hidden = true; bad.clear(); refresh();
+  $('jump').hidden = true; $('run').textContent = 'Stop'; $('state').textContent = testing ? 'Testing' : cur.lib ? 'Checking' : 'Running'; const from = cur;
   $('res').scrollIntoView({ block: 'nearest' });
-  const m = await send({ code: cur.lib ? `use "${cur.name}"\nfn main()\nend\n` : code.value, check: $('safe').checked, args: cur.args, input: $('input').value }, s => { output += s; $('out').textContent = output; $('out').scrollTop = 1e7; });
+  const m = await send(testing ? { test: true, file: fileName(), code: code.value } : { code: cur.lib ? `use "${cur.name}"\nfn main()\nend\n` : code.value, check: $('safe').checked, args: cur.args, input: $('input').value }, s => { output += s; $('out').textContent = output; $('out').scrollTop = 1e7; });
   $('run').textContent = runName(); if (cur !== from) return;
+  if (testing && !m.error) { $('state').textContent = m.stopped ? 'Stopped' : / failed\n$/.test(output) ? 'Some tests failed' : 'Tests passed'; bad = new Set([...output.matchAll(/^ {9}([\w.]+):(\d+): (?!this test)/gm)].filter(x => x[1] === fileName()).map(x => +x[2])); refresh(); return; }
   if (m.error) { $('state').textContent = cur.lib ? 'Has mistakes' : 'Not run yet'; $('out').textContent = ''; explain(m); return; }
   if (cur.lib) { $('state').textContent = m.stopped ? 'Stopped' : 'No mistakes found'; $('out').textContent = m.stopped ? '' : `To use it, write this at the top of a program:\n\nuse "${cur.name}"`; return; }
   const hurt = /^(.*)Line (\d+): position .*$/m.exec(output); if (hurt && !(+hurt[2] > code.value.split('\n').length)) { bad = new Set([+hurt[2]]); refresh(); }
@@ -301,7 +400,7 @@ $('keys').innerHTML = KEYS.map(k => `<button>${esc(k[0])}</button>`).join('');
 $('ref').innerHTML = REF.map(([h, c]) => `<article><h3>${h}</h3><pre>${paint(c)}</pre></article>`).join('');
 $('libs').innerHTML = LIBS.map(([n, t, c]) => `<article><h3>${n}</h3><p>${esc(t)}</p><pre>${paint(c)}</pre><details data-lib="${n}"><summary>Read the library</summary></details></article>`).join('');
 $('libs').addEventListener('toggle', e => { const d = e.target; if (d.open && !d.querySelector('pre')) { const x = document.createElement('pre'); x.innerHTML = paint(DRIFT.lib[d.dataset.lib]); d.append(x); } }, true);
-$('run').onclick = run;
+$('run').onclick = () => run(); $('tests').onclick = () => run('tests');
 $('reset').onclick = () => { if (cur.lib) { remove(); return; } store('code-' + cur.id); open(cur, cur.code); };
 $('copy').onclick = async () => {
   const used = libs().filter(p => code.value.includes(`"${p.name}"`)).map(p => `--- ${p.name}\n${myLibs()[p.name]}`).join('\n');

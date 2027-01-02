@@ -4,7 +4,7 @@
 #   network_calm[us](b, alpha, beta, ply)     for the leaf part of a search
 #
 # 768 inputs -> 2 x 512 -> 1 of 8 (by how many pieces are left). It learnt only from Drift's own games:
-# selfplay.drift makes them, and train.c turns them into net.bin.
+# selfplay.drift makes them, and train.drift turns them into net.bin.
 use "chess.drift"
 use "order.drift"
 

@@ -1778,7 +1778,7 @@ static inline __attribute__((unused)) void dr_lost(void) { fflush(stdout); fprin
 typedef struct { char *p; size_t n; bool leads, live; } dr_block;
 static dr_block *dr_blocks; static size_t dr_count, dr_room, dr_new_bytes, dr_limit = 16 << 20;
 static struct { void *p; size_t n; } dr_roots[4096]; static int dr_nroots; static void *dr_base; static int dr_busy;
-static _Thread_local const char *dr_seen; static _Thread_local int64_t dr_seen_n; /* the last text measured */
+static _Thread_local const char *dr_last; static _Thread_local int64_t dr_last_n; /* the last text measured */
 static __attribute__((unused)) void dr_root(void *p, size_t n) { if (dr_nroots < 4096) { dr_roots[dr_nroots].p = p; dr_roots[dr_nroots++].n = n; } else dr_limit = SIZE_MAX; }
 static __attribute__((noreturn)) void dr_die(const char *what) { fflush(stdout); fprintf(stderr, "%s\\n", what); exit(1); }
 #ifdef __wasm__
@@ -1807,7 +1807,7 @@ static __attribute__((noinline)) void dr_collect(void) {
   for (int i = 0; i < dr_nroots; i++) dr_mark(dr_roots[i].p, (char *)dr_roots[i].p + dr_roots[i].n);
   size_t k = 0, live = 0;
   for (size_t i = 0; i < dr_count; i++) if (dr_blocks[i].live) { dr_blocks[i].live = false; live += dr_blocks[i].n + 48; dr_blocks[k++] = dr_blocks[i]; } else free(dr_blocks[i].p);
-  dr_count = k; dr_new_bytes = 0; dr_limit = live > 16 << 20 ? live : 16 << 20; dr_seen = 0;
+  dr_count = k; dr_new_bytes = 0; dr_limit = live > 16 << 20 ? live : 16 << 20; dr_last = 0;
 }
 #endif
 static __attribute__((unused)) void *dr_new(int64_t n, bool leads) {
@@ -1838,7 +1838,7 @@ static __attribute__((unused, format(printf, 1, 2))) const char *dr_make(const c
   va_list a, b; va_start(a, f); va_copy(b, a); int n = vsnprintf(0, 0, f, a); va_end(a); if (n < 0) dr_die("This text is too long");
   char *p = dr_new((int64_t)n + 1, false); vsnprintf(p, (size_t)n + 1, f, b); va_end(b); return p;
 }
-static __attribute__((unused)) int64_t dr_measure(const char *s) { if (s != dr_seen) { dr_seen = s; dr_seen_n = strlen(s); } return dr_seen_n; }
+static __attribute__((unused)) int64_t dr_measure(const char *s) { if (s != dr_last) { dr_last = s; dr_last_n = strlen(s); } return dr_last_n; }
 static __attribute__((unused)) int32_t dr_length(const char *s) { return dr_measure(s); }
 static __attribute__((unused)) int32_t dr_char(const char *s, int64_t i) { return i >= 0 && i < dr_measure(s) ? (int32_t)s[i] : 0; }
 static __attribute__((unused)) const char *dr_part(const char *s, int64_t i, int64_t n) { int64_t k = dr_measure(s); if (i < 0) { n += i; i = 0; } if (i > k) i = k; if (n > k - i) n = k - i; return n > 0 ? dr_keep(s + i, n) : ""; }
@@ -2092,15 +2092,10 @@ async function cli([cmd, src, ...rest]) {
     for (const [i, { name, file, line }] of t.test.entries()) {
       if (!name.toLowerCase().includes(want)) continue;
       const r = spawnSync(exe, [String(i)], { encoding: 'utf8', input: '', maxBuffer: 1 << 28 }), lines = (r.stdout + r.stderr).split(/\r?\n/); n++;
-      const bad = lines.some(l => l[0] === '\x7f') || r.status !== 0; if (!bad) good++;
-      console.log(`${bad ? 'FAILED' : 'ok    '} ${name}`);
-      for (const l of lines) if (l) { // a failed check also shows its line of code
-        const m = /^\x7f(.+?):(\d+): (.*)/.exec(l); console.log(m ? `         ${m[1]}:${m[2]}: ${m[3]}\n           ${(SOURCES.get(m[1]) ?? '').split(/\r?\n/)[m[2] - 1]?.trim() ?? ''}` : `         ${l}`);
-      }
-      if (r.status !== 0) console.log(`         ${file}:${line}: this test stopped before its end`);
+      const [fine, said] = tested({ name, file, line }, lines, r.status !== 0); if (fine) good++; console.log(said);
     }
     if (!n) throw new DriftError(`No test has "${args.join(' ')}" in its name`);
-    console.log(good === n ? `\n${n === 1 ? 'The test passed' : `All ${n} tests passed`}` : `\n${n - good} of ${n} tests failed`); tidy(); process.exit(good === n ? 0 : 1);
+    console.log(good === n ? `\n${n === 1 ? 'The test passed' : `All ${n} tests passed`}` : n === 1 ? '\nThe test failed' : `\n${n - good} of ${n} tests failed`); tidy(); process.exit(good === n ? 0 : 1);
   }
   if (cmd === 'speed') {
     if (process.platform === 'darwin') throw new DriftError("speed doesn't work on a Mac yet. Linux and Windows do");
@@ -2123,6 +2118,13 @@ async function cli([cmd, src, ...rest]) {
   } finally { if (temps.length) { await new Promise(r => setTimeout(r, 300)); tidy(); } }
 }
 const compileFile = (src, o = {}) => { ERRORS.length = TUNES.length = 0; FILE = path.basename(src); return compile(load(src), o); };
+// What to say about one test, from what it printed. A failed check also shows its line of code
+function tested({ name, file, line }, lines, stopped) {
+  const bad = stopped || lines.some(l => l[0] === '\x7f'), out = [`${bad ? 'FAILED' : 'ok    '} ${name}`];
+  for (const l of lines) if (l) { const m = /^\x7f(.+?):(\d+): (.*)/.exec(l); if (m) out.push(`         ${m[1]}:${m[2]}: ${m[3]}`, `           ${(SOURCES.get(m[1]) ?? '').split(/\r?\n/)[m[2] - 1]?.trim() ?? ''}`); else out.push(`         ${l}`); }
+  if (stopped) out.push(`         ${file}:${line}: this test stopped before its end`);
+  return [!bad, out.join('\n')];
+}
 // For editors and "drift check": finds every mistake without building anything, and says what each name is.
 // "text" is what the editor shows, which may not be saved yet
 function inspect(file, text) {
@@ -2146,5 +2148,5 @@ function inspect(file, text) {
   return info;
 }
 const at = (src, w) => { const m = new RegExp(`(?<![\\w"])${w.replace(/[^\w]/g, '\\$&')}(?!\\w)`).exec(src); return m ? m.index : -1; };
-module.exports = { compile, load, build, compileFile, inspect, cli, DriftError };
+module.exports = { compile, load, build, compileFile, inspect, tested, cli, DriftError };
 if (require.main && require.main === module) cli(process.argv.slice(2)).catch(e => { if (!(e instanceof DriftError) && e.constructor.name !== 'EngineError') throw e; console.error(e.message); process.exit(1); });

@@ -39,10 +39,12 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 |---|---|
 | `build FILE -o NAME` | Makes a program |
 | `run FILE` | Makes it and runs it |
+| `check FILE` | Only looks for mistakes, in about a tenth of a second |
+| `test FILE` | Runs the tests written in a file. Add part of a name to run only those |
 | `speed FILE ARGS` | Runs it and shows which lines take the most time |
 | `match A B` | Plays two engines and says whether the difference is luck |
 | `tune FILE` | Improves every `tune` number by self-play |
-| `test` | Runs the test suite (only with Node.js) |
+| `test` | Tests Drift itself (only with Node.js) |
 | `c FILE` | Prints the C code |
 
 | Option for `build` | What it does |
@@ -51,6 +53,10 @@ Add `engine` to a chess app that accepts UCI engines, such as Cute Chess or En C
 | `--pgo "args"` | Builds, runs the program with `args` to see what is hot, then rebuilds |
 | `--cc clang` | Picks the C compiler. gcc is the default. Programs are about equally fast with both |
 | `--arch x86-64-v3` | Builds for other computers. The default fits only processors like yours |
+
+### See mistakes while you type
+
+In the free editor [VS Code](https://code.visualstudio.com), Drift underlines mistakes as you write, suggests names, explains a word when the mouse rests on it, jumps to where something is defined (F12), and corrects a misspelt name in one click. Open the **Extensions** view, click its `...` menu, choose **Install from VSIX**, and pick `drift-vscode.vsix` from the Drift download. To make that file yourself: `node editor/vsix.js`. The playground underlines mistakes too.
 
 ### Which computers?
 
@@ -116,14 +122,15 @@ fn example(b: Board, var l: Moves)   # b is read-only, l can change
 end
 ```
 
-- **Types:** `int` (32 bits), `i8 i16 i32 i64`, `u8 u16 u32 u64`, `bits`, `bool`, `text`, structs, and arrays such as `i16[768, 256]`.
+- **Types:** `int` (32 bits), `i8 i16 i32 i64`, `u8 u16 u32 u64`, `bits`, `bool`, `text`, `f32` and `decimal` (numbers with a point), structs, arrays such as `i16[768, 256]`, and lists that grow such as `int[]`.
 - **Positions start at 0** here, unlike the first Drift, because squares do.
 - **Bit operators come before comparisons:** `a & b == 0` means `(a & b) == 0`. In C it doesn't, a classic bug. `^` is XOR.
-- **Whole arrays:** `+ - *`, `clamp`, `min`, `max` and `abs` work on every element; `sum` adds them up.
+- **Whole arrays:** `+ - * /`, `if`, `clamp`, `min`, `max`, `abs`, `sqrt` and `round` work on every element; `sum` adds them up.
+- **Left to right:** the parts of a line are worked out in the order you read them.
 - **Everything starts at 0.** In the hottest code, `raw var l: Moves` skips the zeroing and starts with junk, so fill it before you read it.
 - **Small types wrap:** storing 300 in a `u8` keeps 44.
 - **Data files:** `var net: Net = file "net.bin"` puts a file's bytes in the program. Sizes must match.
-- **Other built-ins:** `flip` `mulhi` `fast_pext` `clock_ms` `read_line` `input_ready` `input_open` `arg` `word` `char` `number` `write` `write_char` `crash`. Convert with a type name: `int(x)`.
+- **Other built-ins:** `flip` `mulhi` `fast_pext` `clock_ms` `read_line` `input_ready` `input_open` `arg` `number` `write` `write_char` `crash`. Convert with a type name: `int(x)`.
 
 ### Names and files
 
@@ -165,9 +172,72 @@ play[b.turn](b, m)     # known only while running: Drift jumps to the right copy
 
 Inputs in `[ ]` can be an enum, `bool`, or a range such as `depth: 1 to 4`. With plain `int` the value must be known when compiling. Drift checks one copy even if nothing uses the function yet, except when an input is a plain `int`.
 
-### Text with values
+### Lists that grow
 
-`say("depth {d} score {s * 2}")` works in `say` and `write`. Write `{{` for a plain brace.
+```
+[3, 1, 2] -> l                 # or start empty: var l: int[]
+add(l, 7)                      # at the end
+insert(l, 0, 9)                # before position 0
+remove(l, 1) -> x              # takes it out and gives it back
+each n in l
+  say(n)
+end
+say("{length(l)} numbers, the last is {l[length(l) - 1]}")
+```
+
+Also `clear(l)` and `resize(l, 100)`. A list can hold numbers, text, enums or structs, and a struct can hold lists. Storing a list in another variable copies it, so the two never change each other. A position past the end stops the program and names the line, also in a finished program.
+
+Arrays with a fixed size, like `int[256]`, are still the quickest, so use those in the hot parts of an engine. Memory looks after itself: what your program can no longer reach is used again. While several threads run nothing is given back, so avoid making a lot of text or lists there.
+
+### Text
+
+```
+"Anna" -> name
+"Hi {name}, {2 + 3} moves" -> t      # values go in { }. Write {{ for a plain brace
+t + "!" -> t                         # joined
+each w in split(t, " ")
+  say(w)
+end
+```
+
+`length(t)`, `part(t, 3, 2)` (two letters from position 3), `find(t, "Anna")` (-1 if it isn't there), `word(t, 0)`, `char(t, 0)` (the letter's number), `letter(10)` (a new line). `text(x)` turns anything into text, `number(t)` and `decimal(t)` read a number. `==` and `<` compare. An accented letter counts as two.
+
+### Numbers with a point
+
+```
+1.0 / 3 -> x                   # 0.333333333333333. But 1 / 3 is 0: both are whole numbers
+round(x * 100) -> n            # the nearest whole number. Also floor and ceil; int(x) cuts off the rest
+say(digits(x, 2))              # 0.33
+```
+
+`decimal` is exact to about 15 digits and `f32` to about 7, but `f32` is quicker for whole arrays. Also `sqrt`, `exp`, `log`, `pow`, `sin` and `cos`. Storing one in an `int` without `int(x)` or `round(x)` is an error, so nothing is lost by accident. The last digits can differ between computers.
+
+### Files
+
+```
+open_write("log.txt") -> f     # 0 if it can't be done. Also open_read and open_add
+say_to(f, "game ", 1, " ", 0.5)
+close(f)
+open_read("log.txt") -> f
+while input_open(f)
+  say(read_line(f))
+end
+close(f)
+```
+
+For a whole file at once: `read_file(name)` and `write_file(name, t)`. `file_size(name)` is -1 if there is no such file. `write_bytes(f, x)` and `read_bytes(f, x)` move arrays, structs and lists of numbers as raw bytes, the quickest way for a lot of data. In the playground, files last until you close the page.
+
+### Tests
+
+```
+fn double(n: int): int = n * 2
+
+test "double works"
+  check(double(4) == 8)
+end
+```
+
+`drift test my.drift` runs them all. A failed `check` shows both sides and the line, and the other tests still run. Tests also catch positions out of range, and they take no space in the finished program. `chess.drift` has some to look at.
 
 ## Libraries
 
@@ -344,9 +414,11 @@ It compares positions instead of trusting your move code, so it can't drift out 
 ```
 drift build selfplay.drift -o selfplay --pgo "1 40"
 ./selfplay 1 30000 > games1.txt                 # number 1 is the seed: use a new one each time
-cc -O3 -march=native -ffast-math train.c -o train -lm -lpthread
-./train net.bin 30 games1.txt
+drift build train.drift -o train
+./train net.bin 30 2 games1.txt                 # 30 rounds on 2 threads
 ```
+
+The trainer is written in Drift too. On 694,000 positions it learnt as well as the C version it replaced, and in the same time (6 rounds in 10.8 and 11.5 seconds).
 
 No graphics card needed for a network this small. `selfplay` uses the current engine, so a better network makes better games for the next one. The current network learnt from 81 million positions.
 
@@ -443,13 +515,13 @@ It is clearly stronger than before and still has almost no chance against Stockf
 - `chess.drift` board, attacks, legal moves: reuse it in your own engine
 - `uci.drift`, `eval.drift`, `network.drift`, `order.drift` the libraries; `net.bin` the trained network
 - `small.drift` a small engine made from them; `brain.drift` and `engine.drift` the full engine
-- `selfplay.drift`, `train.c` make training games and train on them
+- `selfplay.drift`, `train.drift` make training games and train on them
 - `minimax.drift`, `tictactoe.drift` the `search` block in use
 - `perft.drift`, `nnue.drift`, `bench/` rules check and speed tests
 - `web/index.html` play the engine; `web/playground.html` write Drift in a browser; `web/build.sh` rebuilds both
 - `web/wasm.js` turns programs into WebAssembly without any other compiler; `web/lesson.js` the lesson
 - `.github/workflows/` tests everything on Linux, Windows and Mac each time the project changes
-- `tests/` the test suite; `editor/` colours for VS Code
+- `tests/` the test suite; `editor/` the extension for VS Code
 
 ## Licence
 

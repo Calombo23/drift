@@ -28,9 +28,15 @@ WRITE YOUR OWN
 
   drift build my.drift              make a program
   drift run my.drift                make it and run it
+  drift check my.drift              only look for mistakes, at once
+  drift test my.drift               run the tests in it
   drift build my.drift --check      find mistakes while it runs (slower)
   drift match new.drift old.drift --threads 2
                                     is the new one really better?
+
+  See mistakes while you type: install the free editor VS Code, open its
+  Extensions view, click the "..." menu, choose "Install from VSIX" and pick
+  drift-vscode.vsix from this folder. Then open this folder in VS Code.
 
   Never written code? Do the lesson in your browser first. The link is at the
   address above, and so is the full guide.

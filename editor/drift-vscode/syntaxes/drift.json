@@ -2,7 +2,7 @@
   "scopeName": "source.drift",
   "patterns": [
     { "name": "comment.line.drift", "match": "#.*$" },
-    { "name": "string.quoted.double.drift", "match": "\"[^\"]*\"" },
+    { "name": "string.quoted.double.drift", "begin": "\"", "end": "\"|$", "patterns": [{ "match": "\\{\\{|\\}\\}" }, { "name": "meta.embedded.drift", "begin": "\\{", "end": "\\}|(?=$)", "patterns": [{ "include": "$self" }] }] },
     { "name": "string.quoted.single.drift", "match": "'.'" },
     { "match": "\\b(fn|search|follow|struct|table)\\s+(\\w+)", "captures": { "1": { "name": "keyword.declaration.drift" }, "2": { "name": "entity.name.function.drift" } } },
     { "name": "keyword.control.drift", "match": "\\b(if|then|else|each|in|to|upto|while|return|stop|skip|end|parallel|when|is|and|or|not)\\b" },
