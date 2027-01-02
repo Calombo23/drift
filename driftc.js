@@ -13,7 +13,7 @@ const { spawnSync } = require('child_process');
 
 class DriftError extends Error {}
 let FILE = '';
-const ERRORS = [], TUNES = [], SOURCES = new Map(), NAMES = new Map(), USES = new Map(); // USES: which files each file can see
+const ERRORS = [], TUNES = [], SOURCES = new Map(), NAMES = new Map(), USES = new Map(), TEXTS = new Map(); // USES: which files each file can see. TEXTS: files an editor has open but not saved
 // Remember a mistake and carry on, so one run shows them all
 const note = e => { if (!(e instanceof DriftError)) throw e; if (!ERRORS.includes(e.message)) ERRORS.push(e.message); if (ERRORS.length >= 20) stopIfWrong(); };
 const stopIfWrong = () => { if (ERRORS.length) { const m = ERRORS.splice(0); throw new DriftError(m.join('\n') + (m.length > 1 ? `\n${m.length} mistakes` : '')); } };
@@ -248,6 +248,7 @@ function parse(T) {
       need(':', 'and a type'); const t = type(); need('=', 'and a formula'); const e = expr(); eol();
       return { k: 'table', id, ps, t, e, line };
     }
+    if (peek().t === 'name' && peek().v === 'test' && peek(1).t === 'str') { p++; const name = T[p++].v; eol(); return { k: 'test', name, body: closed('test', line), line }; }
     if (take('startup')) { eol(); return { k: 'startup', body: closed('startup', line), line }; }
     if (take('fn')) {
       const id = name('for the function');
@@ -312,7 +313,7 @@ function parse(T) {
     const from = p;
     try { out.push(top()); } catch (e) { // carry on at the next declaration
       note(e);
-      const begins = k => k.left && k.t === 'kw' && k.v !== 'end' && k.v !== 'else';
+      const begins = k => k.left && (k.t === 'kw' ? k.v !== 'end' && k.v !== 'else' : k.v === 'test');
       if (p === from) p++;
       while (peek().t !== 'eof' && !begins(peek())) p++;
     }
@@ -324,9 +325,9 @@ function load(file, seen = new Set()) {
   const me = path.basename(file);
   if (seen.has(file)) return [];
   seen.add(file);
-  if (!fs.existsSync(file)) throw new DriftError(`Can't find ${file}`);
+  if (!TEXTS.has(file) && !fs.existsSync(file)) throw new DriftError(`Can't find ${file}`);
   const sees = new Set(); USES.set(me, sees);
-  const text = fs.readFileSync(file, 'utf8'); SOURCES.set(me, text);
+  const text = TEXTS.get(file) ?? fs.readFileSync(file, 'utf8'); SOURCES.set(me, text);
   return parse(lex(text, me, file))
     .map(d => ({ ...d, dir: path.dirname(file) })).flatMap(d => {
       if (d.k !== 'use') return [d];
@@ -911,8 +912,12 @@ const closest = (word, options) => {
   let best = '', score = Math.min(3, Math.ceil(word.length / 2));
   for (const o of options) {
     if (o.includes('__') || Math.abs(o.length - word.length) >= score) continue;
-    let row = [...Array(o.length + 1).keys()];
-    for (let i = 1; i <= word.length; i++) { const next = [i]; for (let j = 1; j <= o.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (word[i - 1] !== o[j - 1])); row = next; }
+    let old = [], row = [...Array(o.length + 1).keys()];
+    for (let i = 1; i <= word.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= o.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (word[i - 1] !== o[j - 1]), i > 1 && j > 1 && word[i - 1] === o[j - 2] && word[i - 2] === o[j - 1] ? old[j - 2] + 1 : 99); // two letters swapped count as one slip
+      old = row; row = next;
+    }
     if (row[o.length] < score) { score = row[o.length]; best = o; }
   }
   return best ? `. Did you mean "${best}"?` : '';
@@ -921,13 +926,20 @@ const closest = (word, options) => {
 // ------------------------------------------------------------ checker + C generator
 function compile(decls, opt = {}) {
   const HOW = ['MINIMAX', 'ALPHABETA', 'PVS'], searches = decls.filter(d => d.k === 'search');
+  // Tests become functions, but only when asked for, and only those of the file itself
+  const tests = opt.test || opt.info ? decls.filter(d => d.k === 'test' && d.line.file === FILE) : []; decls = decls.filter(d => d.k !== 'test');
+  if (opt.test) opt.test = tests.map(d => ({ name: d.name, file: d.line.file, line: d.line.n }));
+  decls.push(...tests.map((d, i) => ({ k: 'fn', id: `test__${i}`, cps: [], ps: [], ret: null, body: d.body, line: d.line })));
   decls = decls.flatMap(d => d.k === 'search' ? expandSearch(d, decls) : d.k === 'follow' ? expandFollow(d, opt.check) : [d]);
   const enums = new Map(), structs = new Map(), consts = new Map(), globals = new Map(), fns = new Map(), done = new Map(), queue = [];
   const protos = [], bodies = [], heads = [], owns = [], init = [];
   let uid = 0, fn = null, usesPar = false;
   const wide = i => { opt.simd = true; return i; }; // the program has SIMD loops
   const known = new Map();
-  const define = (id, line) => { if (known.has(id) || BUILTIN[id] || TYPES[id]) fail(`"${id}" is already defined ${known.has(id) ? `in ${known.get(id)?.file}, line ${known.get(id)?.n}` : 'by Drift itself'}. Pick another name`, line); known.set(id, line); };
+  // Words that came later. A program that already has a function with such a name keeps its own
+  const SOFT = new Set(['check']);
+  const ownFn = (id, line) => fns.has(id) && (!SOFT.has(id) || !line?.file || known.get(id)?.file === line.file || !!USES.get(line.file)?.has(known.get(id)?.file));
+  const define = (id, line) => { if (known.has(id) || (BUILTIN[id] && !SOFT.has(id)) || TYPES[id]) fail(`"${id}" is already defined ${known.has(id) ? `in ${known.get(id)?.file}, line ${known.get(id)?.n}` : 'by Drift itself'}. Pick another name`, line); known.set(id, line); };
   // A text that was never given a value is empty text, like numbers start at zero. In memory it is no address at all
   const txt = c => opt.web || /^"/.test(c) ? c : `dr_text(${c})`;
   const TYPES = { int: 'i32', ...Object.fromEntries(['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bits', 'bool', 'text'].map(x => [x, x])) };
@@ -1076,6 +1088,7 @@ function compile(decls, opt = {}) {
     number: [1, ([a], l) => ({ t: 'i64', c: `((int64_t)atoll(${txt(convert(a, 'text', l).c)}))` })],
     crash: [0, () => ({ t: 'void', c: '(fflush(stdout), exit(1))' })],
     write_char: [1, ([a], l) => ({ t: 'void', c: `putchar(${scalar(a, l).c})` })],
+    check: [1, null],
     say: [-1, (a, l) => print(a, l, '\\n')], write: [-1, (a, l) => print(a, l, '')],
   };
   function print(args, line, tail) {
@@ -1091,6 +1104,20 @@ function compile(decls, opt = {}) {
     }
     const c = `printf("${f.join('')}${tail}"${v.map(x => ', ' + x).join('')})`;
     return { t: 'void', c: tail ? `(${c}, DR_FLUSH)` : c };
+  }
+
+  // check(a == b) shows both sides if it fails. In a test the rest still runs, elsewhere the program stops
+  function checking(n, env) {
+    const { line } = n; if (n.args.length !== 1) fail('check takes one condition, like: check(x == 5)', line);
+    const e = n.args[0], u = ++uid, where = `${line.file}:${line.n}: `, after = opt.test ? '' : ' (fflush(stdout), exit(1));';
+    const oops = said => `{ ${print([{ t: 'text', c: JSON.stringify((opt.test ? '\x7f' : '') + where) }, ...said], line, '\\n').c};${after} }`, say = s => ({ t: 'text', c: JSON.stringify(s) });
+    if (e.k === 'bin' && ['==', '!=', '<', '>', '<=', '>='].includes(e.op)) {
+      const [a, b] = [e.a, e.b].map(x => rd(ex(x, env))); let pre = '';
+      const [x, y] = [a, b].map((v, i) => { if (v.k !== undefined || isArr(v.t) || isStruct(v.t)) return v; const c = `c${u}_${i}`; pre += `__auto_type ${c} = ${v.c}; `; return { t: v.t, c }; });
+      const ok = binop(e.op, x, y, e.line), quote = v => v.t === 'text' ? [say("'"), v, say("'")] : [v];
+      return { t: 'void', c: `({ ${pre}if (!${cond(ok, line).c}) ${oops(e.op === '==' ? [say('got '), ...quote(x), say(', expected '), ...quote(y)] : [say('expected '), ...quote(x), say(` ${e.op} `), ...quote(y)])} })` };
+    }
+    return { t: 'void', c: `({ if (!${cond(ex(e, env), line).c}) ${oops([say("this isn't so")])} })` };
   }
 
   const inScope = env => { const l = []; for (let e = env; e; e = e.up) l.push(...e.v.keys()); return l; };
@@ -1164,7 +1191,8 @@ function compile(decls, opt = {}) {
       const t = TYPES[f.id];
       return lift([ex(n.args[0], env)], line, ([r]) => { r = scalar(r, line); return r.k !== undefined ? K(r.k, t) : { t, c: `((${CT[t]})${r.c})` }; });
     }
-    if (BUILTIN[f.id]) {
+    if (BUILTIN[f.id] && !(SOFT.has(f.id) && ownFn(f.id, line))) {
+      if (f.id === 'check') return checking(n, env);
       const [arity, gen] = BUILTIN[f.id], args = (f.id === 'say' || f.id === 'write' ? n.args.flatMap(a => a.parts ?? [a]) : n.args).map(a => ex(a, env));
       if (arity >= 0 && args.length !== arity) fail(`${f.id} takes ${arity} input(s), got ${args.length}`, line);
       return gen(f.id === 'prefetch' ? args : args.map(rd), line);
@@ -1259,10 +1287,12 @@ function compile(decls, opt = {}) {
   const returns = b => b.some(s => s.k === 'return' || (s.k === 'if' && s.no.length && returns(s.yes) && returns(s.no)) || (s.k === 'when' && (s.no || s.full) && s.cases.every(c => returns(c.body)) && (!s.no || returns(s.no))) || (s.k === 'while' && isYes(s.c)) || (s.k === 'if' && isYes(s.c) && returns(s.yes)));
   const local = (env, id, t, line) => {
     if (env.v.has(id)) fail(`"${id}" already exists in this block`, line);
-    const c = `${id}_${++uid}`; env.v.set(id, { t, c, lv: true, mut: true });
+    const c = `${id}_${++uid}`; env.v.set(id, { t, c, lv: true, mut: true }); seen(id, t, line);
     return `${isArr(t) ? '_Alignas(64) ' : ''}${cdecl(t, c)}`;
   };
 
+  const seen = (id, t, line) => { if (opt.info && !id.includes('_' + '_')) opt.info.locals.push({ id, type: tname(t), struct: structOf(t), file: line.file, line: line.n }); }; // for editors
+  const structOf = t => isArr(t) ? structOf(t.of) : isStruct(t) ? t.struct : undefined;
   const broken = new Set();
   let names = [];
   const unknown = (id, line) => { if (broken.has(id)) { const e = new DriftError(''); e.silent = true; throw e; } fail(`Unknown name "${id}"${closest(id, [...names, ...consts.keys(), ...globals.keys(), ...fns.keys(), ...Object.keys(BUILTIN)])}`, line); };
@@ -1331,7 +1361,7 @@ function compile(decls, opt = {}) {
         const e = { v: new Map(), up: env }, i = `${s.id}_${++uid}`;
         if (s.from.k === 'name' && enums.has(s.from.id) && !s.to) { s = { ...s, from: { k: 'num', v: 0n, line }, to: { k: 'num', v: BigInt(enums.get(s.from.id).length), line }, open: true, by: s.from.id }; }
         const a = rd(ex(s.from, env));
-        e.v.set(s.id, { t: s.by ?? (enums.has(a.t) && s.to ? a.t : 'i32'), c: i, lv: true, mut: false });
+        e.v.set(s.id, { t: s.by ?? (enums.has(a.t) && s.to ? a.t : 'i32'), c: i, lv: true, mut: false }); seen(s.id, e.v.get(s.id).t, line);
         if (!s.to) {
           if (a.t !== 'bits') fail(`each needs bits or a range like 0 upto n, got ${tname(a.t)}`, line);
           return `for (uint64_t b${i} = ${a.c}; b${i}; b${i} &= b${i} - 1) {\nconst int32_t ${i} = __builtin_ctzll(b${i});\n${body(s.body, e)}\n}`;
@@ -1427,15 +1457,22 @@ function compile(decls, opt = {}) {
     if (d.k === 'startup') init.push(`{\n${body(d.body, null)}\n}`);
   } catch (e) { if (!e.silent) note(e); }
   stopIfWrong();
-  if (!fns.has('main')) throw new DriftError(`${FILE}: add fn main() as the starting point`);
-  const main = instance(fns.get('main'), [], fns.get('main').line);
-  if (main.ps.length || main.ret !== 'void') fail('main takes no inputs and returns nothing', main.d.line);
+  if (opt.info) { // for editors: what every name is
+    for (const [s, f] of structs) opt.info.structs[s] = [...f].map(([id, t]) => ({ id, type: tname(t), struct: structOf(t) }));
+    for (const [id, line] of known) if (!id.includes('__')) opt.info.names.push({ id, kind: fns.has(id) ? 'function' : structs.has(id) || enums.has(id) ? 'type' : consts.has(id) ? 'constant' : 'variable', type: globals.has(id) ? tname(globals.get(id).t) : undefined, struct: globals.has(id) ? structOf(globals.get(id).t) : undefined, file: line?.file, line: line?.n });
+    opt.info.builtin = Object.keys(BUILTIN).filter(x => !x.startsWith('__')); opt.info.types = Object.keys(TYPES);
+  }
+  if (opt.test && !tests.length) throw new DriftError(`${FILE} has no tests. Write one like this:\n\ntest "two and two"\n  check(2 + 2 == 4)\nend`);
+  if (!fns.has('main') && !opt.info && !opt.test) throw new DriftError(`${FILE}: add fn main() as the starting point`);
+  const begin = () => opt.test ? `const int64_t dr_t = atoll(dr_arg(0));\n${tests.map((_, i) => `if (dr_t == ${i}) f_test__${i}();`).join('\n')}` : `${main.c}();`;
+  const main = fns.has('main') ? instance(fns.get('main'), [], fns.get('main').line) : null;
+  if (main && (main.ps.length || main.ret !== 'void')) fail('main takes no inputs and returns nothing', main.d.line);
   // Check every function, even ones nobody calls (those with [ ] inputs need a caller)
   for (const d of fns.values()) if (!d.cps.length) try { instance(d, [], d.line); } catch (e) { note(e); }
   const empty = () => {
     while (queue.length) {
       const i = queue.shift(), env = { v: new Map(), up: i.env };
-      i.ps.forEach(p => env.v.set(p.n, { t: p.t, c: p.ref ? `(*${p.n}_)` : `${p.n}_`, lv: true, mut: p.mut || !p.ref }));
+      i.ps.forEach(p => { env.v.set(p.n, { t: p.t, c: p.ref ? `(*${p.n}_)` : `${p.n}_`, lv: true, mut: p.mut || !p.ref }); seen(p.n, p.t, i.d.line); });
       fn = i;
       const code = body(i.d.body, env);
       if (i.ret !== 'void' && !returns(i.d.body)) try { fail(`${i.d.id.split('__').pop()} can reach its end without returning a value`, i.d.line); } catch (e) { note(e); }
@@ -1453,9 +1490,10 @@ function compile(decls, opt = {}) {
   } catch (e) { note(e); }
   empty();
   stopIfWrong();
-  if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${main.c}();\n}`].join('\n');
+  if (opt.info) return '';
+  if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${begin()}\n}`].join('\n');
   return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ownBlock(owns), ...protos, ...bodies, opt.speed ? `\n#line 1 "start"${require('./speed.js').sampler(opt.speed)}` : '',
-    `int main(int argc, char **argv) {\ndr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\ndr_own_start();\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${init.join('\n')}\n${main.c}();\nreturn 0;\n}`].join('\n');
+    `int main(int argc, char **argv) {\ndr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\ndr_own_start();\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${init.join('\n')}\n${begin()}\nreturn 0;\n}`].join('\n');
 }
 
 // "own" variables: each thread has its own copy. gcc for Windows reaches those through a slow function call every
@@ -1688,15 +1726,17 @@ const USAGE = `Drift 2
 
   ${ME} build FILE [-o NAME]   make a program       --pgo "ARGS" train it   --check find mistakes
   ${ME} run FILE [ARGS]        make it and run it   --cc NAME   --arch NAME
+  ${ME} check FILE             only look for mistakes, which takes no time
+  ${ME} test FILE [NAME]       run its tests: lines like  test "two and two"  with check(2 + 2 == 4) inside   --fast
   ${ME} c FILE                 print the C code
   ${ME} speed FILE [ARGS]      show which lines take the most time
   ${ME} match A B              play two engines     --nodes 5000 | --ms 100   --games 400   --threads 2
       A and B are programs, or .drift files to build
   ${ME} tune FILE              improve every "tune" number by self-play   --minutes 10   --nodes 5000   --write${typeof host === 'undefined' ? `
-  ${ME} test                   run the test suite` : ''}`;
+  ${ME} test                   test Drift itself` : ''}`;
 async function cli([cmd, src, ...rest]) {
   const o = {}, args = [];
-  const VALUE = ['pgo', 'cc', 'arch', 'nodes', 'ms', 'games', 'minutes', 'threads', 'seed'], SWITCH = ['check', 'write'];
+  const VALUE = ['pgo', 'cc', 'arch', 'nodes', 'ms', 'games', 'minutes', 'threads', 'seed'], SWITCH = ['check', 'write', 'fast'];
   let out;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i], w = a.slice(2);
@@ -1708,11 +1748,27 @@ async function cli([cmd, src, ...rest]) {
   const temps = [], temp = () => { temps.push(fs.mkdtempSync(path.join(os.tmpdir(), 'drift-'))); return path.join(temps.at(-1), 'program'); };
   const tidy = () => { for (const t of temps) try { fs.rmSync(t, { recursive: true, force: true }); } catch {} }; // Windows keeps a program that is still closing
   try {
-  if (cmd === 'test' && typeof host === 'undefined') return require('./tests/run.js');
-  if (!src || !['build', 'run', 'c', 'match', 'tune', 'speed'].includes(cmd)) { console.log(USAGE); process.exit(1); }
+  if (cmd === 'test' && !src && typeof host === 'undefined') return require('./tests/run.js');
+  if (!src || !['build', 'run', 'c', 'check', 'test', 'match', 'tune', 'speed'].includes(cmd)) { console.log(USAGE); process.exit(1); }
   if (cmd === 'c') { FILE = path.basename(src); console.log(compile(load(src), o)); }
+  if (cmd === 'check') { const l = inspect(src).problems.map(x => `${x.file}:${x.line}: ${x.text}`); console.log(l.length ? l.join('\n') : 'No mistakes found'); if (l.length) process.exit(1); }
   if (cmd === 'build') build(src, out ?? path.basename(src, '.drift'), o);
   if (cmd === 'run') { const r = spawnSync(build(src, temp(), o), args, { stdio: 'inherit' }); tidy(); process.exit(r.status ?? 1); }
+  if (cmd === 'test') { // every test is a run of its own, so they can't disturb each other
+    const t = { ...o, check: !o.fast, test: true }, exe = build(src, temp(), t), want = args.join(' ').toLowerCase(); let good = 0, n = 0;
+    for (const [i, { name, file, line }] of t.test.entries()) {
+      if (!name.toLowerCase().includes(want)) continue;
+      const r = spawnSync(exe, [String(i)], { encoding: 'utf8', input: '', maxBuffer: 1 << 28 }), lines = (r.stdout + r.stderr).split(/\r?\n/); n++;
+      const bad = lines.some(l => l[0] === '\x7f') || r.status !== 0; if (!bad) good++;
+      console.log(`${bad ? 'FAILED' : 'ok    '} ${name}`);
+      for (const l of lines) if (l) { // a failed check also shows its line of code
+        const m = /^\x7f(.+?):(\d+): (.*)/.exec(l); console.log(m ? `         ${m[1]}:${m[2]}: ${m[3]}\n           ${(SOURCES.get(m[1]) ?? '').split(/\r?\n/)[m[2] - 1]?.trim() ?? ''}` : `         ${l}`);
+      }
+      if (r.status !== 0) console.log(`         ${file}:${line}: this test stopped before its end`);
+    }
+    if (!n) throw new DriftError(`No test has "${args.join(' ')}" in its name`);
+    console.log(good === n ? `\n${n === 1 ? 'The test passed' : `All ${n} tests passed`}` : `\n${n - good} of ${n} tests failed`); tidy(); process.exit(good === n ? 0 : 1);
+  }
   if (cmd === 'speed') {
     if (process.platform === 'darwin') throw new DriftError("speed doesn't work on a Mac yet. Linux and Windows do");
     const exe = temp(), seen = path.join(path.dirname(exe), 'seen.txt'), made = build(src, exe, { ...o, check: false, speed: seen });
@@ -1734,5 +1790,28 @@ async function cli([cmd, src, ...rest]) {
   } finally { if (temps.length) { await new Promise(r => setTimeout(r, 300)); tidy(); } }
 }
 const compileFile = (src, o = {}) => { ERRORS.length = TUNES.length = 0; FILE = path.basename(src); return compile(load(src), o); };
-module.exports = { compile, load, build, compileFile, cli, DriftError };
+// For editors and "drift check": finds every mistake without building anything, and says what each name is.
+// "text" is what the editor shows, which may not be saved yet
+function inspect(file, text) {
+  const info = { names: [], locals: [], structs: {}, uses: {}, problems: [] }; file = path.resolve(file); ERRORS.length = TUNES.length = 0; FILE = path.basename(file); USES.clear(); SOURCES.clear();
+  if (text !== undefined) TEXTS.set(file, text);
+  try { compile(load(file), { info }); } catch (e) {
+    if (!(e instanceof DriftError)) throw e;
+    for (const l of e.message.split('\n')) {
+      const m = /^(.+?\.drift):(\d+|\?): (.*)$/.exec(l); if (!m) { if (!/^\d+ mistakes$/.test(l)) info.problems.push({ file: FILE, line: 1, text: l }); continue; }
+      const src = (SOURCES.get(m[1]) ?? '').split(/\r?\n/)[m[2] - 1] ?? '', word = [...m[3].matchAll(/"([^"]+)"/g)].map(x => x[1]).find(w => at(src, w) >= 0), from = word ? at(src, word) : src.search(/\S|$/);
+      info.problems.push({ file: m[1], line: +m[2] || 1, from, to: word ? from + word.length : src.replace(/\s*(#.*)?$/, '').length, text: m[3], instead: /Did you mean "([^"]+)"/.exec(m[3])?.[1] });
+    }
+  }
+  ERRORS.length = 0; TEXTS.delete(file);
+  info.problems.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
+  for (const [f, s] of USES) info.uses[f] = [...s];
+  for (const n of info.names) { // its own line of code, and the comment above it
+    const l = (SOURCES.get(n.file) ?? '').split(/\r?\n/); n.code = (l[n.line - 1] ?? '').replace(/\s+#.*$/, '').trim(); const about = [];
+    for (let i = n.line - 2; i >= 0 && /^#/.test(l[i]); i--) about.unshift(l[i].replace(/^#+ ?/, '')); n.about = about.join('\n');
+  }
+  return info;
+}
+const at = (src, w) => { const m = new RegExp(`(?<![\\w"])${w.replace(/[^\w]/g, '\\$&')}(?!\\w)`).exec(src); return m ? m.index : -1; };
+module.exports = { compile, load, build, compileFile, inspect, cli, DriftError };
 if (require.main && require.main === module) cli(process.argv.slice(2)).catch(e => { if (!(e instanceof DriftError) && e.constructor.name !== 'EngineError') throw e; console.error(e.message); process.exit(1); });

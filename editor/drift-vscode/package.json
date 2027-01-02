@@ -1,8 +1,49 @@
 {
-  "name": "drift", "displayName": "Drift", "description": "Colours for Drift, the chess engine language", "version": "2.0.0", "publisher": "drift", "license": "MIT",
-  "engines": { "vscode": "^1.60.0" }, "categories": ["Programming Languages"],
+  "name": "drift",
+  "displayName": "Drift",
+  "description": "For Drift, the chess engine language: shows mistakes while you type, suggests names and explains them",
+  "version": "2.3.0",
+  "publisher": "drift",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
   "contributes": {
-    "languages": [{ "id": "drift", "aliases": ["Drift"], "extensions": [".drift"], "configuration": "./language.json" }],
-    "grammars": [{ "language": "drift", "scopeName": "source.drift", "path": "./syntaxes/drift.json" }]
+    "languages": [
+      {
+        "id": "drift",
+        "aliases": [
+          "Drift"
+        ],
+        "extensions": [
+          ".drift"
+        ],
+        "configuration": "./language.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "drift",
+        "scopeName": "source.drift",
+        "path": "./syntaxes/drift.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[drift]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true
+      }
+    }
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:drift"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Calombo23/drift"
   }
 }

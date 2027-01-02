@@ -51,6 +51,18 @@ wrong('tune in a const', 'const A = tune 5\n' + main('  say(A)'), /it compiled|t
 wrong('missing end', 'fn main()\n  if 1 == 1\n  say(1)\n', /never closed/);
 check('position out of range', out(make('var a: int[4]\n' + main('  int(number("7")) -> i\n  say(a[i])'), { check: true })), /outside 0 to 3/);
 
+// ---- drift test
+{
+  const f = path.join(dir, 'tested.drift'), drift = (...a) => { const r = spawnSync(process.execPath, [path.join(root, 'driftc.js'), ...a], { encoding: 'utf8' }); return (r.stdout + r.stderr).replace(/\r/g, '') + `[${r.status}]`; };
+  fs.writeFileSync(f, 'var n: int\nfn twice(x: int): int = x * 2\ntest "good"\n  3 -> n\n  check(twice(n) == 6)\nend\ntest "bad"\n  check(n == 1)\n  check(word("go on", 1) == "off")\n  check(n > 0 or n < 0)\nend\ntest "stops"\n  var a: int[4]\n  int(number("9")) -> i\n  say(a[i])\nend\n');
+  const all = drift('test', f);
+  check('a good test', all, /^ok     good\nFAILED bad\n/);
+  check('a failed check shows both sides and its line', all, /tested\.drift:8: got 0, expected 1\n +check\(n == 1\)\n +tested\.drift:9: got 'on', expected 'off'\n[^]*tested\.drift:10: this isn't so/);
+  check('a test that stops', all, /FAILED stops\n +tested\.drift:15: position 9 is outside 0 to 3\n +tested\.drift:12: this test stopped before its end\n\n2 of 3 tests failed\n\[1\]$/);
+  check('one test by name', drift('test', f, 'goo'), 'ok     good\n\nThe test passed\n[0]');
+  check('tests of the chess library', drift('test', path.join(root, 'chess.drift')), /All 5 tests passed\n\[0\]$/);
+  check('looking for mistakes only', drift('check', path.join(root, 'engine.drift')), 'No mistakes found\n[0]');
+}
 // ---- chess
 const file = (f, o) => build(path.join(root, f), path.join(dir, path.basename(f, '.drift')), { ...o });
 check('chess rules, 1.29 billion positions', out(file('perft.drift')), /\|0 wrong, 1287370902 /);
@@ -113,6 +125,9 @@ check('a new position during an endless search', uci(['go infinite', 'position s
 const g = new Game(); check('referee start position', String(g.legal().length), '20');
 const st = new Stats(); for (let i = 0; i < 200; i++) st.add(i % 2 ? [1, 0.5] : [0.5, 0.5]); check('better engine is recognised', String(st.llr > 2.94), 'true');
 
+(async () => {
+await require('./editor.js')(check);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(bad ? `${bad} of ${ok + bad} tests failed` : `All ${ok} tests passed`);
 process.exitCode = bad ? 1 : 0;
+})();

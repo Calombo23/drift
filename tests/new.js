@@ -32,6 +32,10 @@ module.exports = ({ runs, wrong, main }) => {
   wrong('missing library names the line', 'use "nowhere.drift"\n' + main('  say(1)'), /:1: Can't find "nowhere\.drift"/);
 
   runs('text starts empty', 'struct P\n  name: text\nend\nvar t: text\n' + main('  var p: P\n  say("[{t}] [{p.name}] {t == ""} {t == "x"} {number(t)} [{word(t, 0)}]")\n  when t\n    is "a" then say("a")\n    is "" then say("empty")\n  end\n  "hi" -> t\n  say(t == "hi")').replace('{t == ""} {t == "x"}', '').replace('say("[', 'say(t == "", t == "x", "['), 'yesno[] []  0 []|empty|yes');
+  // Tests written in Drift
+  wrong('a test with a mistake is still checked', 'test "x"\n  check(zz == 1)\nend\n' + main('  say(1)'), 'it compiled'); // only when tests are asked for
+  runs('tests stay out of a normal program', 'test "x"\n  say("no")\nend\n' + main('  check(1 + 1 == 2)\n  say("yes")'), 'yes');
+  runs('a program keeps its own function called check', 'fn check(n: int): int = n + 1\n' + main('  say(check(4))'), '5');
   // Whole lists at once: everything on the right is worked out as it was before, and only once
   const L = '  var a: int[64]\n  each i in 0 upto 64\n    i + 1 -> a[i]\n  end\n', N = 'var calls: int\nfn next(): int\n  1 ->+ calls\n  return calls\nend\n';
   runs('a list plus its own first number', main(L + '  a + a[0] -> a\n  say(a[0], " ", a[1], " ", a[63])'), '2 3 65');

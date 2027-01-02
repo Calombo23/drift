@@ -6,12 +6,12 @@
     { "name": "string.quoted.single.drift", "match": "'.'" },
     { "match": "\\b(fn|search|follow|struct|table)\\s+(\\w+)", "captures": { "1": { "name": "keyword.declaration.drift" }, "2": { "name": "entity.name.function.drift" } } },
     { "name": "keyword.control.drift", "match": "\\b(if|then|else|each|in|to|upto|while|return|stop|skip|end|parallel|when|is|and|or|not)\\b" },
-    { "name": "keyword.declaration.drift", "match": "\\b(use|const|enum|raw|var|own|shared|startup|file|tune)\\b" },
+    { "name": "keyword.declaration.drift", "match": "\\b(use|const|enum|raw|var|own|shared|startup|file|tune|test)\\b" },
     { "name": "keyword.other.drift", "match": "^\\s*(moves|play|leaf|none|order|memory|win|cut|drop|reduce|learn|draw|check|estimate|extend|pass|halt|begin|report|rows|start|plies|changed|row)\\b(?!\\s*[(\\[.])" },
-    { "name": "support.type.drift", "match": "\\b(int|bits|bool|text|[iu](8|16|32|64))\\b" },
+    { "name": "support.type.drift", "match": "\\b(int|bits|bool|text|decimal|[iu](8|16|32|64)|f(32|64))\\b" },
     { "name": "constant.language.drift", "match": "\\b(yes|no|MINIMAX|ALPHABETA|PVS)\\b" },
-    { "name": "constant.numeric.drift", "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*)\\b" },
+    { "name": "constant.numeric.drift", "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9]+)?(e[+-]?[0-9]+)?)\\b" },
     { "name": "keyword.operator.arrow.drift", "match": "->[-+|&^]?" },
-    { "name": "support.function.drift", "match": "\\b(bit|count|first|last|flip|pext|pdep|mulhi|prefetch|min|max|clamp|abs|sum|clock_ms|read_line|input_open|input_ready|arg|word|char|number|say|write|write_char|crash)\\b(?=\\()" }
+    { "name": "support.function.drift", "match": "\\b(abs|add|arg|bit|ceil|char|check|clamp|clear|clock_ms|close|cos|count|crash|digits|exp|fast_pext|file_size|find|first|flip|floor|input_open|input_ready|insert|last|length|letter|log|max|min|mulhi|number|open_add|open_read|open_write|part|pdep|pext|pow|prefetch|read_bytes|read_file|read_line|remove|resize|round|say|say_to|sin|split|sqrt|sum|word|write|write_bytes|write_char|write_file|write_to)\\b(?=\\()" }
   ]
 }
