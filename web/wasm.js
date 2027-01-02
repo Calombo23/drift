@@ -600,7 +600,7 @@ static int32_t dr_highest(const int32_t *s, int32_t i, int32_t n) { int32_t top 
       outside: (i, n, f, l) => { const file = name(f); die(`${main && file !== main ? `In ${file}, line` : 'Line'} ${l}: position ${i} is outside 0 to ${n - 1n}`); },
       dr_new: n => room(Number(n)), dr_most: n => n > 2147483647n ? die('A list can hold about 2 billion values at most') : n,
       text_open: () => { making.push(''); }, text_close: () => keep(making.pop()),
-      dr_length: a => end(a) - a, dr_char: (a, i) => { const k = BigInt(end(a) - a); return i >= 0n && i < k ? u8()[a + Number(i)] << 24 >> 24 : 0; },
+      dr_length: a => end(a) - a, dr_char: (a, i) => { const k = BigInt(end(a) - a); return i >= 0n && i < k ? u8()[a + Number(i)] : 0; },
       dr_part: (a, i, n) => { const s = read(a); i = Number(i); n = Number(n); if (i < 0) { n += i; i = 0; } return keep(n > 0 ? s.slice(i, i + n) : ''); },
       dr_find: (a, b, from) => read(a).indexOf(read(b), Number(from)), dr_letter: c => keep((c & 255n) === 0n ? '' : String.fromCharCode(Number(c & 255n))),
       dr_dec: x => keep(shortest(x, false)), dr_dec32: x => keep(shortest(x, true)), dr_digits: (x, n) => keep(fixed(x, n)),

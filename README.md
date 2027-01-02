@@ -3,7 +3,7 @@
 [![Tests](https://github.com/Calombo23/drift/actions/workflows/test.yml/badge.svg)](https://github.com/Calombo23/drift/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/Calombo23/drift?label=Release&color=blue)](https://github.com/Calombo23/drift/releases/latest)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(Intel)-lightgrey)](#which-computers)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)](#which-computers)
 
 ## [Try Drift in your browser](https://claude.ai/artifact/YZrTKb3kFpu9jtHQCMvVh6)
 
@@ -67,9 +67,7 @@ In the free editor [VS Code](https://code.visualstudio.com), Drift underlines mi
 | Web browsers | Runs as WebAssembly, one thread; same moves as the normal build in a short check |
 | Windows | Tested fully, on a real machine, with MinGW gcc. Since 2.0.2 the engine is 63% faster there (1.33 to 2.16 million positions a second on the same machine, +88 Elo at 40 ms a move) |
 | Mac, Intel | Tested fully, on a real machine, with Apple's clang |
-| Mac, Apple Silicon | Compiles. Not yet run: no free test machine so far |
-
-For colours in VS Code, copy `editor/drift-vscode` into your `.vscode/extensions` folder and restart it.
+| Mac, Apple Silicon | Passed all tests on a real machine with version 2.1. Newer versions wait for a free test machine |
 
 ## What top engines need, and what Drift gives them
 

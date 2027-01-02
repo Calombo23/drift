@@ -13,7 +13,9 @@ const web = (f, check, args = [], input = '') => { const blobs = []; let s = '';
 // Each program runs four times: optimised and with checks, as a normal program and as WebAssembly. All must agree.
 // Where both are installed, clang builds it too: it takes other shortcuts than gcc, so it finds other mistakes
 const CLANG = !/clang/i.test(spawnSync('gcc', ['--version'], { encoding: 'utf8' }).stdout ?? 'clang') && !spawnSync('clang', ['--version']).error && process.platform === 'linux';
-const runs = (name, src, want) => { for (const o of [{}, { check: true }, ...(CLANG ? [{ cc: 'clang' }] : [])]) { let r; try { r = out(make(src, o)); } catch (e) { r = e.message; } check(name + (o.check ? ' (checked)' : o.cc ? ' (clang)' : ''), r, want); }
+// A gcc program that cleans up its memory at every step, to find anything given back too early
+const GCC = process.platform === 'linux' && !spawnSync('gcc', ['--version']).error;
+const runs = (name, src, want, hard) => { for (const o of [{}, { check: true }, ...(CLANG ? [{ cc: 'clang' }] : []), ...(hard && GCC ? [{ cc: 'gcc -DDR_STRESS' }] : [])]) { let r; try { r = out(make(src, o)); } catch (e) { r = e.message; } check(name + (o.check ? ' (checked)' : o.cc === 'clang' ? ' (clang)' : o.cc ? ' (cleaning up all the time)' : ''), r, want); }
   for (const c of [false, true]) { const f = path.join(dir, 'web.drift'); fs.writeFileSync(f, src); let r; try { r = web(f, c); } catch (e) { r = e.stack; } check(`${name} (web${c ? ', checked' : ''})`, r, want); } };
 const main = b => `fn main()\n${b}\nend\n`;
 const wrong = (name, src, want) => { let r = 'it compiled'; try { make(src); } catch (e) { if (!(e instanceof DriftError)) throw e; r = e.message; } check(name, r, want); };
@@ -40,7 +42,7 @@ runs('data files', 'var d: i16[5] = file "five.bin"\n' + main('  say(sum(d), " "
 check('tune is a plain number', out(make(main('  say(tune 85, " ", tune -3 in -9 to 0)'))), '85 -3');
 
 require('./new.js')({ runs, wrong, main });
-require('./data.js')({ runs, wrong, main, file: path.join(dir, 'data file') });
+require('./data.js')({ runs: (...a) => runs(...a, true), wrong, main, file: path.join(dir, 'data file') });
 
 // ---- mistakes
 wrong('square used as a board', 'fn f(b: bits): int = count(b)\n' + main('  3 -> s\n  say(f(s))'), /Use bit\(square\)/);

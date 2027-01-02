@@ -1680,7 +1680,7 @@ ${LIB} ${L} copy_${L}(const ${L} *q) { ${L} r = {0}; if ((*q).n > 0) { ${hasList
   if (opt.info) return '';
   if (opt.web) return [...heads, ...protos, ...bodies, `static void dr_main(void) {\n${init.join('\n')}\n${begin()}\n}`].join('\n');
   return [RUNTIME, opt.tune ? `static int32_t dr_tune[] = { ${TUNES.map(t => t.v).join(', ') || 0} };` : '', usesPar ? PARALLEL : '', ...heads, ownBlock(owns), ...protos, ...bodies, opt.speed ? `\n#line 1 "start"${require('./speed.js').sampler(opt.speed)}` : '',
-    `int main(int argc, char **argv) {\ndr_base = __builtin_frame_address(0); dr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\ndr_own_start();\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}${[...roots, ...init].join('\n')}\n${begin()}\nreturn 0;\n}`].join('\n');
+    `/* A function of its own, so everything it keeps lies below the place where dr_base points. In main itself it may not: on ARM it doesn't */\nstatic __attribute__((noinline, noclone)) void dr_main(void) {\n${[...roots, ...init].join('\n')}\n${begin()}\n}\nint main(int argc, char **argv) {\ndr_base = __builtin_frame_address(0); dr_argc = argc; dr_argv = argv; setvbuf(stdout, 0, _IOLBF, 1 << 16);\ndr_own_start();\n${opt.tune ? 'const char *te = getenv("DRIFT_TUNE"); for (int i = 0; te && *te; i++) { dr_tune[i] = atoi(te); te = strchr(te, \',\'); if (te) te++; }\n' : ''}dr_main();\nreturn 0;\n}`].join('\n');
 }
 
 // "own" variables: each thread has its own copy. gcc for Windows reaches those through a slow function call every
@@ -1802,6 +1802,9 @@ static __attribute__((no_sanitize("undefined"))) void dr_mark(const void *from, 
 static __attribute__((noinline)) void dr_collect(void) {
   __builtin_unwind_init(); /* puts the registers on the stack */
   void *volatile here = &here;
+#ifdef __aarch64__
+  uint64_t kept[8]; __asm__ volatile("stp d8, d9, [%0]\\n stp d10, d11, [%0, 16]\\n stp d12, d13, [%0, 32]\\n stp d14, d15, [%0, 48]" : : "r"(kept) : "memory"); dr_mark(kept, kept + 8); /* an address can be kept there too */
+#endif
   if (dr_count) qsort(dr_blocks, dr_count, sizeof *dr_blocks, dr_order);
   dr_mark((const void *)&here, dr_base);
   for (int i = 0; i < dr_nroots; i++) dr_mark(dr_roots[i].p, (char *)dr_roots[i].p + dr_roots[i].n);
@@ -1840,7 +1843,7 @@ static __attribute__((unused, format(printf, 1, 2))) const char *dr_make(const c
 }
 static __attribute__((unused)) int64_t dr_measure(const char *s) { if (s != dr_last) { dr_last = s; dr_last_n = strlen(s); } return dr_last_n; }
 static __attribute__((unused)) int32_t dr_length(const char *s) { return dr_measure(s); }
-static __attribute__((unused)) int32_t dr_char(const char *s, int64_t i) { return i >= 0 && i < dr_measure(s) ? (int32_t)s[i] : 0; }
+static __attribute__((unused)) int32_t dr_char(const char *s, int64_t i) { return i >= 0 && i < dr_measure(s) ? (int32_t)(unsigned char)s[i] : 0; }
 static __attribute__((unused)) const char *dr_part(const char *s, int64_t i, int64_t n) { int64_t k = dr_measure(s); if (i < 0) { n += i; i = 0; } if (i > k) i = k; if (n > k - i) n = k - i; return n > 0 ? dr_keep(s + i, n) : ""; }
 static __attribute__((unused)) int32_t dr_find(const char *s, const char *what, int64_t from) { const char *p = strstr(s + from, what); return p ? p - s : -1; }
 static __attribute__((unused)) const char *dr_letter(int64_t c) { char b = c; return b ? dr_keep(&b, 1) : ""; }
