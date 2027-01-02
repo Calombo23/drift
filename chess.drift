@@ -617,7 +617,7 @@ end
 # ---------------------------------------------------------------- tests:  drift test chess.drift
 
 # Counts every position this many moves ahead. The right answers are well known
-fn walk_all(b: Board, depth: int): int
+fn chess_walk(b: Board, depth: int): int
   var l: Moves
   legal_moves(b, l)
   if depth == 1 then return l.n
@@ -625,7 +625,7 @@ fn walk_all(b: Board, depth: int): int
   each i in 0 upto l.n
     b -> next
     play[b.turn](next, int(l.m[i]))
-    walk_all(next, depth - 1) ->+ total
+    chess_walk(next, depth - 1) ->+ total
   end
   return total
 end
@@ -633,16 +633,16 @@ end
 test "moves from the start"
   var b: Board
   set_start(b)
-  check(walk_all(b, 1) == 20)
-  check(walk_all(b, 4) == 197281)
+  check(chess_walk(b, 1) == 20)
+  check(chess_walk(b, 4) == 197281)
 end
 
 test "castling, en passant and promotions"
   var b: Board
   set_fen(b, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 0)
-  check(walk_all(b, 3) == 97862)
+  check(chess_walk(b, 3) == 97862)
   set_fen(b, "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", 0)
-  check(walk_all(b, 3) == 9483)
+  check(chess_walk(b, 3) == 9483)
 end
 
 test "playing written moves"
