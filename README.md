@@ -67,7 +67,7 @@ In the free editor [VS Code](https://code.visualstudio.com), Drift underlines mi
 | Web browsers | Runs as WebAssembly, one thread; same moves as the normal build in a short check |
 | Windows | Tested fully, on a real machine, with MinGW gcc. Since 2.0.2 the engine is 63% faster there (1.33 to 2.16 million positions a second on the same machine, +88 Elo at 40 ms a move) |
 | Mac, Intel | Tested fully, on a real machine, with Apple's clang |
-| Mac, Apple Silicon | Passed all tests on a real machine with version 2.1. Newer versions wait for a free test machine |
+| Mac, Apple Silicon | Passed all tests on a real machine shortly before version 2.1. Newer versions wait for a free test machine |
 
 ## What top engines need, and what Drift gives them
 
